@@ -113,15 +113,71 @@ jobs:
       - name: Initialize Android project
         run: pnpm tauri android init --ci
 
-      - name: Build Android unsigned release APK
+      - name: Build Android release APK
         run: pnpm tauri android build --apk --target aarch64
+
+      - name: Sign Android APK
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT_DIR="${SDK_DIR}/build-tools/35.0.0"
+          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -name '*unsigned*.apk' | head -n1)"
+          if [ -z "${UNSIGNED_APK}" ]; then
+            echo "未找到未签名 APK" >&2
+            find src-tauri/gen/android/app/build/outputs/apk -type f
+            exit 1
+          fi
+          mkdir -p dist-apk
+          ALIGNED_APK="dist-apk/aligned.apk"
+          SIGNED_APK="dist-apk/Mosheng-android-arm64-signed.apk"
+          "${BT_DIR}/zipalign" -f -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+
+          if [ -n "${ANDROID_KEY_BASE64:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            KEYSTORE="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "${ANDROID_KEY_BASE64}" | base64 -d > "${KEYSTORE}"
+            STORE_PASS="${ANDROID_STORE_PASSWORD:-${ANDROID_KEY_PASSWORD}}"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD}"
+          else
+            KEYSTORE="${RUNNER_TEMP}/mosheng-auto.keystore"
+            STORE_PASS="mosheng2026"
+            KEY_ALIAS="mosheng"
+            KEY_PASS="mosheng2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE}" \
+              -storepass "${STORE_PASS}" \
+              -alias "${KEY_ALIAS}" \
+              -keypass "${KEY_PASS}" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Mosheng,O=Mosheng,C=CN"
+          fi
+
+          "${BT_DIR}/apksigner" sign \
+            --ks "${KEYSTORE}" \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --ks-pass "pass:${STORE_PASS}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "${SIGNED_APK}" \
+            "${ALIGNED_APK}"
+          "${BT_DIR}/apksigner" verify --verbose "${SIGNED_APK}"
+          ls -lh "${SIGNED_APK}"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: mosheng-android
           if-no-files-found: error
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist-apk/Mosheng-android-arm64-signed.apk
 
   release:
     name: Publish release assets

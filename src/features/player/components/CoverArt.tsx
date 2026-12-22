@@ -35,6 +35,7 @@ export function CoverArt({
       >
         {currentTrack.imageUrl ? (
           <img
+            key={currentTrack.imageUrl}
             src={currentTrack.imageUrl}
             alt=""
             className="absolute inset-0 h-full w-full object-cover"

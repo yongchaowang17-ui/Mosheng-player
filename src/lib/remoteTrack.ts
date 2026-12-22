@@ -1,12 +1,23 @@
 import type { SearchResult } from "./searchKernel";
 import type { Track } from "../types";
 
-function normalizeCover(url?: string): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith("//")) return `https:${url}`;
-  if (/^https?:\/\//i.test(url)) return url;
-  if (url.startsWith("/")) return `https://img.kuwo.cn${url}`;
-  return `https://img.kuwo.cn/${url}`;
+function normalizeCover(url?: string, sourceId?: string): string | undefined {
+  const value = url?.trim();
+  if (!value) return undefined;
+  if (value.startsWith("//")) return `https:${value}`;
+  if (/^https?:\/\//i.test(value)) {
+    return value.replace("{size}", "400").replace(/^http:\/\//i, "https://");
+  }
+  if (sourceId === "mg") {
+    return value.startsWith("/")
+      ? `https://d.musicapp.migu.cn${value}`
+      : `https://d.musicapp.migu.cn/${value}`;
+  }
+  if (sourceId === "kw") {
+    if (value.startsWith("/")) return `https://img2.kuwo.cn${value}`;
+    return `https://img2.kuwo.cn/star/albumcover/${value.replace(/^120\//, "500/")}`;
+  }
+  return value.startsWith("/") ? `https://img2.kuwo.cn${value}` : `https://img2.kuwo.cn/${value}`;
 }
 
 export function remoteResultToTrack(result: SearchResult): Track {
@@ -17,7 +28,7 @@ export function remoteResultToTrack(result: SearchResult): Track {
     id: result.id,
     sourceId: result.sourceId,
     musicInfo: result.musicInfo,
-    imageUrl: normalizeCover(result.imageUrl),
+    imageUrl: normalizeCover(result.imageUrl, result.sourceId),
     title: result.title,
     artist: result.artist,
     album: result.album,

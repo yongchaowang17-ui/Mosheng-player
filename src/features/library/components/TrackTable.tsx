@@ -59,6 +59,7 @@ export function TrackTable({
             >
               {("track" in row && row.track.imageUrl) || ("result" in row && row.result.imageUrl) ? (
                 <img
+                  key={"track" in row ? row.track.imageUrl : row.result.imageUrl}
                   src={"track" in row ? row.track.imageUrl : row.result.imageUrl}
                   alt=""
                   className="h-full w-full rounded-lg object-cover"

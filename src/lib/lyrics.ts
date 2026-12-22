@@ -1,4 +1,4 @@
-import { request } from "./http";
+import { isTauriRuntime, request } from "./http";
 import type { Track } from "../types";
 
 export type LyricLine = {
@@ -97,6 +97,96 @@ function mergeExtendedLyrics(base: ParsedLyrics, source?: string): ParsedLyrics 
   return base;
 }
 
+function decodeBase64Utf8(input: string): string {
+  try {
+    const binary = atob(input.replace(/\s+/g, ""));
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return new TextDecoder("utf-8").decode(bytes);
+  } catch {
+    return "";
+  }
+}
+
+async function fetchKuwoLyrics(track: Track, signal: AbortSignal): Promise<string> {
+  const songmid = String(track.musicInfo?.songmid ?? "").replace(/^MUSIC_/, "");
+  if (!songmid) return "";
+  const baseUrl = isTauriRuntime()
+    ? "https://m.kuwo.cn"
+    : `${window.location.origin}/__proxy/kuwo-lyric`;
+  const url = `${baseUrl}/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(songmid)}`;
+  const response = await request(url, { signal });
+  if (!response.ok) return "";
+  return kuwoResponseToLrc(await response.json());
+}
+
+async function fetchKugouLyrics(track: Track, signal: AbortSignal): Promise<string> {
+  const hash = String(track.musicInfo?.hash ?? "").trim();
+  if (!hash) return "";
+  const searchBase = isTauriRuntime()
+    ? "https://krcs.kugou.com"
+    : `${window.location.origin}/__proxy/kugou-krc`;
+  const searchUrl = `${searchBase}/search?ver=1&man=yes&client=mobi&keyword=${encodeURIComponent(track.title)}&duration=${Math.round((Number(track.musicInfo?.duration) || 0) * 1000)}&hash=${encodeURIComponent(hash)}&album_audio_id=`;
+  const searchResponse = await request(searchUrl, { signal });
+  if (!searchResponse.ok) return "";
+  const searchData = await searchResponse.json();
+  const candidate = Array.isArray(searchData?.candidates) ? searchData.candidates[0] : null;
+  if (!candidate?.id || !candidate?.accesskey) return "";
+
+  const dlBase = isTauriRuntime()
+    ? "https://lyrics.kugou.com"
+    : `${window.location.origin}/__proxy/kugou-lyric`;
+  const dlUrl = `${dlBase}/download?ver=1&client=pc&id=${encodeURIComponent(String(candidate.id))}&accesskey=${encodeURIComponent(String(candidate.accesskey))}&fmt=lrc&charset=utf8`;
+  const dlResponse = await request(dlUrl, { signal });
+  if (!dlResponse.ok) return "";
+  const dlData = await dlResponse.json();
+  return typeof dlData?.content === "string" ? decodeBase64Utf8(dlData.content) : "";
+}
+
+async function fetchQqLyrics(track: Track, signal: AbortSignal): Promise<{ lrc: string; trans?: string }> {
+  const songmid = String(track.musicInfo?.songmid ?? "").trim();
+  if (!songmid) return { lrc: "" };
+  const baseUrl = isTauriRuntime()
+    ? "https://c.y.qq.com"
+    : `${window.location.origin}/__proxy/qq`;
+  const url = `${baseUrl}/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&format=json&nobase64=1`;
+  const headers = isTauriRuntime() ? { Referer: "https://y.qq.com/" } : undefined;
+  const response = await request(url, { signal, headers });
+  if (!response.ok) return { lrc: "" };
+  const payload = await response.json();
+  return {
+    lrc: typeof payload?.lyric === "string" ? payload.lyric : "",
+    trans: typeof payload?.trans === "string" ? payload.trans : undefined,
+  };
+}
+
+async function fetchNeteaseLyrics(track: Track, signal: AbortSignal): Promise<{ lrc: string; trans?: string }> {
+  const id = String(track.musicInfo?.songmid ?? "").trim();
+  if (!id) return { lrc: "" };
+  const baseUrl = isTauriRuntime()
+    ? "https://music.163.com"
+    : `${window.location.origin}/__proxy/wy`;
+  const url = `${baseUrl}/api/song/lyric?id=${encodeURIComponent(id)}&lv=-1&kv=-1&tv=-1`;
+  const headers = isTauriRuntime() ? { Referer: "https://music.163.com/", "User-Agent": "Mozilla/5.0" } : undefined;
+  const response = await request(url, { signal, headers });
+  if (!response.ok) return { lrc: "" };
+  const payload = await response.json();
+  return {
+    lrc: typeof payload?.lrc?.lyric === "string" ? payload.lrc.lyric : "",
+    trans: typeof payload?.tlyric?.lyric === "string" ? payload.tlyric.lyric : undefined,
+  };
+}
+
+async function fetchMiguLyrics(track: Track, signal: AbortSignal): Promise<string> {
+  const rawUrl = String(track.musicInfo?.lrcUrl ?? "").trim();
+  if (!rawUrl) return "";
+  const url = isTauriRuntime()
+    ? rawUrl
+    : `${window.location.origin}/__proxy/audio?target=${encodeURIComponent(rawUrl)}`;
+  const response = await request(url, { signal });
+  if (!response.ok) return "";
+  return response.text();
+}
+
 export class LyricResolver {
   async resolve(track: Track, signal: AbortSignal): Promise<ParsedLyrics | null> {
     const cacheKey = `${track.id}:${track.sourceId ?? "local"}`;
@@ -125,17 +215,39 @@ export class LyricResolver {
       }
     }
 
-    if (track.sourceId !== "kw") return null;
-    const songmid = String(track.musicInfo?.songmid ?? "").replace(/^MUSIC_/, "");
-    if (!songmid) return null;
+    let lrc = "";
+    let translation = track.lyricsTranslation;
 
-    const url = `https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(songmid)}`;
-    const response = await request(url, { signal });
-    if (!response.ok) return null;
-    const lrc = kuwoResponseToLrc(await response.json());
-    const parsed = lrc ? mergeExtendedLyrics(parseLrc(lrc), track.lyricsTranslation) : null;
-    if (parsed) mergeExtendedLyrics(parsed, track.lyricsRomanization);
-    if (parsed?.lines.length) lyricCache.set(cacheKey, parsed);
-    return parsed;
+    switch (track.sourceId) {
+      case "kw":
+        lrc = await fetchKuwoLyrics(track, signal);
+        break;
+      case "kg":
+        lrc = await fetchKugouLyrics(track, signal);
+        break;
+      case "tx": {
+        const res = await fetchQqLyrics(track, signal);
+        lrc = res.lrc;
+        translation = translation || res.trans;
+        break;
+      }
+      case "wy": {
+        const res = await fetchNeteaseLyrics(track, signal);
+        lrc = res.lrc;
+        translation = translation || res.trans;
+        break;
+      }
+      case "mg":
+        lrc = await fetchMiguLyrics(track, signal);
+        break;
+      default:
+        return null;
+    }
+
+    if (!lrc.trim()) return null;
+    const parsed = mergeExtendedLyrics(parseLrc(lrc), translation);
+    mergeExtendedLyrics(parsed, track.lyricsRomanization);
+    if (parsed.lines.length) lyricCache.set(cacheKey, parsed);
+    return parsed.lines.length ? parsed : null;
   }
 }

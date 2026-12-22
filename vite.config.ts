@@ -135,14 +135,26 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/__proxy\/kugou/, ""),
       },
+      "/__proxy/kugou-krc": {
+        target: "https://krcs.kugou.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/__proxy\/kugou-krc/, ""),
+      },
+      "/__proxy/kugou-lyric": {
+        target: "https://lyrics.kugou.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/__proxy\/kugou-lyric/, ""),
+      },
       "/__proxy/qq": {
         target: "https://c.y.qq.com",
         changeOrigin: true,
+        headers: { Referer: "https://y.qq.com/" },
         rewrite: (path) => path.replace(/^\/__proxy\/qq/, ""),
       },
       "/__proxy/wy": {
         target: "https://music.163.com",
         changeOrigin: true,
+        headers: { Referer: "https://music.163.com/" },
         rewrite: (path) => path.replace(/^\/__proxy\/wy/, ""),
       },
     },

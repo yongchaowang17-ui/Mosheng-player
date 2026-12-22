@@ -26,6 +26,37 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
 }
 
+function normalizeKuwoImage(raw: unknown): string | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return undefined;
+  if (/^https?:\/\//i.test(value)) return value.replace(/^http:\/\//i, "https://");
+  if (value.startsWith("//")) return `https:${value}`;
+  if (value.startsWith("/")) return `https://img2.kuwo.cn${value}`;
+  // 酷我短路径通常是 "120/s3s94/..."（专辑封面）或 "324/s4s75/..."（MV 封面）
+  const upgraded = value.replace(/^120\//, "500/");
+  return `https://img2.kuwo.cn/star/albumcover/${upgraded}`;
+}
+
+function normalizeKugouImage(raw: unknown): string | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return undefined;
+  const sized = value.replace("{size}", "400").replace(/^http:\/\//i, "https://");
+  return sized.startsWith("//") ? `https:${sized}` : sized;
+}
+
+function normalizeMiguUrl(raw: unknown): string | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return undefined;
+  if (/^https?:\/\//i.test(value)) return value.replace(/^http:\/\//i, "https://");
+  if (value.startsWith("//")) return `https:${value}`;
+  if (value.startsWith("/")) return `https://d.musicapp.migu.cn${value}`;
+  return `https://d.musicapp.migu.cn/${value}`;
+}
+
+function normalizeMiguImage(raw: unknown): string | undefined {
+  return normalizeMiguUrl(raw);
+}
+
 async function readJson(response: Response): Promise<any> {
   if (!response.ok) throw new Error(`搜索接口返回 ${response.status}`);
   return response.json();
@@ -73,9 +104,9 @@ export class KuwoSearchProvider implements SearchProvider {
         source: "酷我音乐",
         sourceId: "kw",
         artistId: String(item.ARTISTID ?? ""),
-        imageUrl:
-          String(item.hts_MVPIC ?? item.MVPIC ?? item.web_albumpic_short ?? "") ||
-          undefined,
+        imageUrl: normalizeKuwoImage(
+          item.hts_MVPIC ?? item.MVPIC ?? item.web_albumpic_short,
+        ),
         musicInfo: {
           songmid: id.replace(/^MUSIC_/, ""),
           albumId: String(item.ALBUMID ?? ""),
@@ -117,10 +148,13 @@ export class KugouSearchProvider implements SearchProvider {
         source: "酷狗音乐",
         sourceId: "kg",
         artistId: String(item.SingerId?.[0] ?? ""),
-        imageUrl: String(item.Image ?? item.AlbumImage ?? "").replace("{size}", "200") || undefined,
+        imageUrl: normalizeKugouImage(
+          item.Image ?? item.AlbumImage ?? item.trans_param?.union_cover,
+        ),
         musicInfo: {
           hash: id,
           albumId: String(item.AlbumID ?? ""),
+          duration: durationSeconds,
         },
       };
     });
@@ -176,28 +210,39 @@ export class NeteaseSearchProvider implements SearchProvider {
     const baseUrl = isTauriRuntime()
       ? "https://music.163.com"
       : `${window.location.origin}/__proxy/wy`;
-    const url = new URL(`${baseUrl}/api/search/get/web`);
+    const url = new URL(`${baseUrl}/api/cloudsearch/pc`);
     url.searchParams.set("s", query);
     url.searchParams.set("type", "1");
     url.searchParams.set("limit", "50");
     url.searchParams.set("offset", String((page - 1) * 50));
 
-    const data = await readJson(await request(url, { signal }));
+    const headers = isTauriRuntime()
+      ? { "User-Agent": "Mozilla/5.0", Referer: "https://music.163.com/" }
+      : undefined;
+    const data = await readJson(await request(url, { signal, headers }));
     const list = Array.isArray(data?.result?.songs) ? data.result.songs : [];
     return list.map((item: any): SearchResult => {
-      const durationSeconds = Math.floor((Number(item.duration) || 0) / 1000);
-      const id = String(item.id ?? `${item.name}-${item.artists?.[0]?.name ?? ""}`);
+      const rawDuration = Number(item.dt ?? item.duration) || 0;
+      const durationSeconds = Math.floor(rawDuration / 1000);
+      const artists = Array.isArray(item.ar)
+        ? item.ar
+        : Array.isArray(item.artists)
+          ? item.artists
+          : [];
+      const album = item.al ?? item.album ?? {};
+      const id = String(item.id ?? `${item.name}-${artists[0]?.name ?? ""}`);
+      const picUrl = String(album?.picUrl ?? "").replace(/^http:\/\//i, "https://");
       return {
         id: `wy:${id}`,
         title: String(item.name ?? ""),
-        artist: Array.isArray(item.artists) ? item.artists.map((artist: any) => artist.name).filter(Boolean).join("/") : "",
-        album: String(item.album?.name ?? ""),
+        artist: artists.map((artist: any) => artist.name).filter(Boolean).join("/"),
+        album: String(album?.name ?? ""),
         duration: formatDuration(durationSeconds),
         durationSeconds,
         source: "网易云音乐",
         sourceId: "wy",
-        artistId: String(item.artists?.[0]?.id ?? ""),
-        imageUrl: item.album?.picUrl || undefined,
+        artistId: String(artists[0]?.id ?? ""),
+        imageUrl: picUrl || undefined,
         musicInfo: {
           songmid: id,
         },
@@ -244,7 +289,10 @@ export class MiguSearchProvider implements SearchProvider {
       : undefined;
 
     const data = await readJson(await request(url, { signal, headers }));
-    const resultList = data?.result?.songResultData?.resultList ?? [];
+    const resultList =
+      data?.songResultData?.resultList ??
+      data?.result?.songResultData?.resultList ??
+      [];
     const list = resultList.flat?.() ?? [];
     const seen = new Set<string>();
     return list
@@ -260,6 +308,7 @@ export class MiguSearchProvider implements SearchProvider {
         const singers = Array.isArray(item.singerList)
           ? item.singerList.map((singer: any) => singer.name ?? singer).filter(Boolean)
           : [];
+        const rawImage = String(item.img3 ?? item.img2 ?? item.img1 ?? "").trim();
         return {
           id: `mg:${id}`,
           title: String(item.songName ?? item.name ?? ""),
@@ -270,11 +319,12 @@ export class MiguSearchProvider implements SearchProvider {
           source: "咪咕音乐",
           sourceId: "mg",
           artistId: String(item.singerList?.[0]?.id ?? ""),
-          imageUrl: String(item.img3 ?? item.img2 ?? item.img1 ?? "") || undefined,
+          imageUrl: normalizeMiguImage(rawImage),
           musicInfo: {
             songmid: id,
             copyrightId: String(item.copyrightId ?? ""),
             albumId: String(item.albumId ?? ""),
+            lrcUrl: normalizeMiguUrl(item.lrcUrl ?? item.mrcUrl ?? item.trcUrl),
           },
         };
       });

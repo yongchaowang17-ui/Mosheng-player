@@ -36,6 +36,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
         >
           {currentTrack.imageUrl ? (
             <img
+              key={currentTrack.imageUrl}
               src={currentTrack.imageUrl}
               alt=""
               className="h-full w-full object-cover"
