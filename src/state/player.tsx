@@ -131,11 +131,14 @@ function loadLibrary() {
   }
 }
 
+const initialLibrary = loadLibrary();
+const initialTrack = TRACKS[0];
+
 const initialState: PlayerState = {
   view: "home",
   currentIndex: 0,
   isPlaying: false,
-  isLiked: false,
+  isLiked: initialTrack ? initialLibrary.favorites.includes(initialTrack.id) : false,
   isLocalFallback: false,
   query: "",
   queueOpen: false,
@@ -143,11 +146,12 @@ const initialState: PlayerState = {
   audioDuration: 0,
   playbackStatus: "idle",
   playbackError: null,
+  reloadNonce: 0,
   sourceUrl: null,
   activePlatform: "kw",
   selectedArtist: null,
   sources: loadSources(),
-  ...loadLibrary(),
+  ...initialLibrary,
   sound: loadSoundSettings(),
   toast: null,
 };
@@ -172,11 +176,11 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         currentIndex: index,
         elapsed: 0,
         audioDuration: 0,
-        playbackStatus: "idle",
+        playbackStatus: "loading",
         playbackError: null,
         sourceUrl: null,
-        isPlaying: true,
-        isLiked: false,
+        isPlaying: action.autoPlay ?? true,
+        isLiked: state.favorites.includes(track.id),
         playHistory: [track.id, ...state.playHistory.filter((id) => id !== track.id)].slice(0, 50),
       };
     }
@@ -184,16 +188,46 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
       return reducer(state, {
         type: "selectTrack",
         index: (state.currentIndex + 1) % TRACKS.length,
+        autoPlay: action.autoPlay ?? state.isPlaying,
       });
     case "prevTrack":
       return reducer(state, {
         type: "selectTrack",
         index: (state.currentIndex - 1 + TRACKS.length) % TRACKS.length,
+        autoPlay: action.autoPlay ?? state.isPlaying,
       });
+    case "retryTrack":
+      return {
+        ...state,
+        elapsed: 0,
+        playbackStatus: "loading",
+        playbackError: null,
+        isPlaying: true,
+        reloadNonce: state.reloadNonce + 1,
+      };
     case "togglePlay":
+      if (state.playbackStatus === "error") {
+        return {
+          ...state,
+          elapsed: 0,
+          playbackStatus: "loading",
+          playbackError: null,
+          isPlaying: true,
+          reloadNonce: state.reloadNonce + 1,
+        };
+      }
       return { ...state, isPlaying: !state.isPlaying };
-    case "toggleLike":
-      return { ...state, isLiked: !state.isLiked };
+    case "toggleLike": {
+      const currentId = trackAt(state.currentIndex).id;
+      const liked = !state.favorites.includes(currentId);
+      return {
+        ...state,
+        isLiked: liked,
+        favorites: liked
+          ? [currentId, ...state.favorites]
+          : state.favorites.filter((id) => id !== currentId),
+      };
+    }
     case "toggleMode":
       return { ...state, isLocalFallback: !state.isLocalFallback };
     case "setQuery":
@@ -318,6 +352,7 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         ...state,
         playbackStatus: action.status,
         playbackError: action.status === "error" ? action.error ?? "播放失败" : null,
+        isPlaying: action.status === "error" ? false : state.isPlaying,
       };
     case "setPlaybackTime": {
       const currentTime = Number.isFinite(action.currentTime) ? action.currentTime : 0;
@@ -338,6 +373,20 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
       return { ...state, sources: action.sources };
     case "addSource":
       return { ...state, sources: [...state.sources, action.source] };
+    case "upsertSources": {
+      const next = [...state.sources];
+      for (const incoming of action.sources) {
+        const existingIndex = next.findIndex((item) => item.id === incoming.id);
+        if (existingIndex >= 0) next[existingIndex] = incoming;
+        else next.push(incoming);
+      }
+      return { ...state, sources: next };
+    }
+    case "setAllSourcesEnabled":
+      return {
+        ...state,
+        sources: state.sources.map((source) => ({ ...source, enabled: action.enabled })),
+      };
     case "removeSource":
       return { ...state, sources: state.sources.filter((source) => source.id !== action.id) };
     case "toggleSource":
@@ -347,13 +396,17 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
           source.id === action.id ? { ...source, enabled: !source.enabled } : source,
         ),
       };
-    case "toggleFavorite":
+    case "toggleFavorite": {
+      const liked = !state.favorites.includes(action.trackId);
+      const currentId = trackAt(state.currentIndex).id;
       return {
         ...state,
-        favorites: state.favorites.includes(action.trackId)
-          ? state.favorites.filter((id) => id !== action.trackId)
-          : [action.trackId, ...state.favorites],
+        isLiked: action.trackId === currentId ? liked : state.isLiked,
+        favorites: liked
+          ? [action.trackId, ...state.favorites]
+          : state.favorites.filter((id) => id !== action.trackId),
       };
+    }
     case "createList":
       return {
         ...state,
@@ -408,6 +461,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const currentTrack = trackAt(state.currentIndex);
   const shouldPlayRef = useRef(state.isPlaying);
   shouldPlayRef.current = state.isPlaying;
+  const loadedTrackKeyRef = useRef<string | null>(null);
+  const currentTrackKey = `${currentTrack.id}:${state.reloadNonce}`;
   const sourceResolver = useMemo(
     () => {
       const remoteProviders = state.sources
@@ -441,6 +496,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [state.sources],
   );
 
+  const sourceResolverRef = useRef(sourceResolver);
+  sourceResolverRef.current = sourceResolver;
+
   useEffect(() => {
     return audioEngine.subscribe((event) => {
       if (event.type === "status") {
@@ -450,24 +508,37 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       } else if (event.type === "source") {
         dispatch({ type: "setSourceUrl", url: event.url });
       } else if (event.type === "ended") {
-        dispatch({ type: "nextTrack" });
+        dispatch({ type: "nextTrack", autoPlay: true });
       }
     });
   }, []);
 
   useEffect(() => {
+    // 只有当前曲目已经完成加载后，才直接切换播放/暂停；
+    // 避免切歌加载过程中把上一首旧音频闪播出来。
+    if (loadedTrackKeyRef.current !== currentTrackKey) return;
     void audioEngine.setPlaying(state.isPlaying);
-  }, [state.isPlaying]);
+  }, [currentTrackKey, state.isPlaying]);
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    void sourceResolver
+    loadedTrackKeyRef.current = null;
+    audioEngine.pause();
+    dispatch({ type: "setPlaybackStatus", status: "loading" });
+
+    void sourceResolverRef.current
       .resolve(currentTrack, {}, controller.signal)
       .then(async (source) => {
         if (cancelled) return;
         await audioEngine.load(source.url, source.crossOrigin);
-        if (!cancelled && shouldPlayRef.current) await audioEngine.play();
+        if (cancelled) return;
+        loadedTrackKeyRef.current = currentTrackKey;
+        if (shouldPlayRef.current) {
+          await audioEngine.play();
+        } else {
+          dispatch({ type: "setPlaybackStatus", status: "paused" });
+        }
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "AbortError") return;
@@ -480,7 +551,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       controller.abort();
     };
-  }, [currentTrack, sourceResolver]);
+  }, [currentTrack, currentTrackKey]);
 
   useEffect(() => {
     audioEngine.applySettings({

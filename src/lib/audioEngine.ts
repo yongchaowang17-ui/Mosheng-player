@@ -545,6 +545,12 @@ class TauriAudioEngine {
     this.status = "loading";
     this.emit({ type: "source", url: absoluteUrl });
     this.emit({ type: "status", status: "loading" });
+    if (absoluteUrl.startsWith("blob:")) {
+      const response = await fetch(absoluteUrl);
+      const data = Array.from(new Uint8Array(await response.arrayBuffer()));
+      await invoke("player_load_bytes", { data });
+      return;
+    }
     await invoke("player_load", {
       source: { kind: "url", url: absoluteUrl, headers: {} },
     });

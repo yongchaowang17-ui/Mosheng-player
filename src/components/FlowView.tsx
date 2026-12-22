@@ -37,6 +37,23 @@ export function FlowView() {
 
   function handleWheel(event: React.WheelEvent<HTMLElement>) {
     if (wheelLocked.current || Math.abs(event.deltaY) < 25) return;
+    const target = event.target as HTMLElement | null;
+    if (target) {
+      let node: HTMLElement | null = target;
+      while (node && node !== event.currentTarget) {
+        const style = window.getComputedStyle(node);
+        const scrollable =
+          (style.overflowY === "auto" || style.overflowY === "scroll") &&
+          node.scrollHeight > node.clientHeight + 2;
+        if (scrollable) {
+          const atTop = node.scrollTop <= 0 && event.deltaY < 0;
+          const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 2 && event.deltaY > 0;
+          if (!atTop && !atBottom) return;
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
     wheelLocked.current = true;
     dispatch({ type: event.deltaY > 0 ? "nextTrack" : "prevTrack" });
     window.setTimeout(() => {

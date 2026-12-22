@@ -97,6 +97,7 @@ export type PlayerState = {
   audioDuration: number;
   playbackStatus: PlaybackStatus;
   playbackError: string | null;
+  reloadNonce: number;
   sourceUrl: string | null;
   activePlatform: SourcePlatform;
   selectedArtist: string | null;
@@ -110,9 +111,10 @@ export type PlayerState = {
 
 export type PlayerAction =
   | { type: "setView"; view: View }
-  | { type: "selectTrack"; index: number }
-  | { type: "nextTrack" }
-  | { type: "prevTrack" }
+  | { type: "selectTrack"; index: number; autoPlay?: boolean }
+  | { type: "nextTrack"; autoPlay?: boolean }
+  | { type: "prevTrack"; autoPlay?: boolean }
+  | { type: "retryTrack" }
   | { type: "togglePlay" }
   | { type: "toggleLike" }
   | { type: "toggleMode" }
@@ -126,6 +128,8 @@ export type PlayerAction =
   | { type: "setArtist"; artist: string | null }
   | { type: "setSources"; sources: SourceConfig[] }
   | { type: "addSource"; source: SourceConfig }
+  | { type: "upsertSources"; sources: SourceConfig[] }
+  | { type: "setAllSourcesEnabled"; enabled: boolean }
   | { type: "removeSource"; id: string }
   | { type: "toggleSource"; id: string }
   | { type: "toggleFavorite"; trackId: string }
