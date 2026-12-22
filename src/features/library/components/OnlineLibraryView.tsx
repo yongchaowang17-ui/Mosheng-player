@@ -50,7 +50,7 @@ export function OnlineLibraryView() {
   }, [hasMore, loadMore, platform, visibleRows.length]);
 
   return (
-    <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+68px)] md:px-12 md:pb-28 md:pt-20">
+    <section className="h-full overflow-y-auto px-4 pb-44 pt-[calc(var(--safe-top)+64px)] md:px-12 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-5xl">
         {showFullHeader ? (
           <SectionHeader

@@ -10,6 +10,8 @@ import {
 } from "react";
 import { TRACKS } from "../data/tracks";
 import { request as httpRequest } from "../lib/http";
+import { addListeningSeconds, incrementListeningPlays } from "../lib/listeningStats";
+import { loadPreferredQuality } from "../lib/playbackPrefs";
 import { audioEngine, EQ_FREQUENCIES } from "../lib/audioEngine";
 import { EQ_PRESETS, REVERB_MODES, type ReverbMode } from "../lib/soundEffects";
 import {
@@ -417,12 +419,16 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         isPlaying: action.status === "error" ? false : state.isPlaying,
       };
     case "setPlaybackTime": {
-      const currentTime = Number.isFinite(action.currentTime) ? action.currentTime : 0;
-      const duration = Number.isFinite(action.duration) ? action.duration : 0;
+      const currentTime = Math.max(0, Number.isFinite(action.currentTime) ? action.currentTime : 0);
+      const duration = Math.max(0, Number.isFinite(action.duration) ? action.duration : 0);
+      // 进度与时长无明显变化时跳过状态更新，避免无意义的全树重渲染与耗电
+      if (Math.abs(state.elapsed - currentTime) < 0.18 && Math.abs(state.audioDuration - duration) < 0.1) {
+        return state;
+      }
       return {
         ...state,
-        elapsed: Math.max(0, currentTime),
-        audioDuration: Math.max(0, duration),
+        elapsed: currentTime,
+        audioDuration: duration,
       };
     }
     case "setSourceUrl":
@@ -592,16 +598,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     let cancelled = false;
     loadedTrackKeyRef.current = null;
-    audioEngine.pause();
     dispatch({
       type: "setPlaybackStatus",
       status: forceRefreshRef.current ? "sourceRefreshing" : "loading",
     });
 
-    void sourceResolverRef.current
-      .resolve(currentTrack, { isRefresh: forceRefreshRef.current }, controller.signal)
+    void Promise.resolve(audioEngine.pause())
+      .then(() => {
+        if (cancelled) return null;
+        return sourceResolverRef.current.resolve(
+          currentTrack,
+          { quality: loadPreferredQuality(), isRefresh: forceRefreshRef.current },
+          controller.signal,
+        );
+      })
       .then(async (source) => {
-        if (cancelled) return;
+        if (cancelled || !source) return;
         await audioEngine.load(source.url, source.crossOrigin);
         if (cancelled) return;
         loadedTrackKeyRef.current = currentTrackKey;
@@ -648,6 +660,96 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       surroundRadius: state.sound.surroundRadius,
     });
   }, [state.sound]);
+
+  // 仅在真实播放中累计听歌时长（每 5 秒落盘一次，暂停时零唤醒）与累计听歌首数
+  const countedPlayKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (state.playbackStatus !== "playing") return;
+    if (countedPlayKeyRef.current !== currentTrackKey) {
+      countedPlayKeyRef.current = currentTrackKey;
+      incrementListeningPlays();
+    }
+    const timer = window.setInterval(() => {
+      addListeningSeconds(5);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [state.playbackStatus, currentTrackKey]);
+
+  // 同步系统 MediaSession（适配小米澎湃 OS 超级岛 / 灵动岛、锁屏媒体卡片与蓝牙/耳机按键）
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    try {
+      const artwork: MediaImage[] = [];
+      if (currentTrack.imageUrl) {
+        artwork.push(
+          { src: currentTrack.imageUrl, sizes: "256x256", type: "image/jpeg" },
+          { src: currentTrack.imageUrl, sizes: "512x512", type: "image/jpeg" },
+        );
+      }
+      session.metadata = new MediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album || "墨声 Mosheng",
+        artwork,
+      });
+    } catch {
+      // 忽略部分 WebView 不支持 MediaMetadata 构造的异常
+    }
+  }, [currentTrack]);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    session.playbackState = state.isPlaying ? "playing" : "paused";
+    const duration = state.audioDuration || parseTime(currentTrack.duration);
+    if (duration > 0 && typeof session.setPositionState === "function") {
+      try {
+        session.setPositionState({
+          duration,
+          playbackRate: state.sound.pitch || 1,
+          position: Math.min(duration, Math.max(0, state.elapsed)),
+        });
+      } catch {
+        // 忽略非法时间参数
+      }
+    }
+    // 仅在播放状态、曲目时长或倍速变化时同步系统进度，避免每秒多次跨进程唤醒
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.isPlaying, state.audioDuration, state.sound.pitch, currentTrack.id, currentTrack.duration]);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    const bind = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        session.setActionHandler(action, handler);
+      } catch {
+        // 忽略不支持的媒体动作
+      }
+    };
+    bind("play", () => {
+      if (!shouldPlayRef.current) dispatch({ type: "togglePlay" });
+    });
+    bind("pause", () => {
+      if (shouldPlayRef.current) dispatch({ type: "togglePlay" });
+    });
+    bind("previoustrack", () => dispatch({ type: "prevTrack", autoPlay: true }));
+    bind("nexttrack", () => dispatch({ type: "nextTrack", autoPlay: true }));
+    bind("seekto", (details) => {
+      if (typeof details.seekTime === "number" && Number.isFinite(details.seekTime)) {
+        audioEngine.seek(details.seekTime);
+        dispatch({ type: "setElapsed", elapsed: details.seekTime });
+      }
+    });
+    return () => {
+      bind("play", null);
+      bind("pause", null);
+      bind("previoustrack", null);
+      bind("nexttrack", null);
+      bind("seekto", null);
+    };
+  }, []);
 
   useEffect(() => {
     try {

@@ -4,17 +4,27 @@ import { usePlayer } from "../../../state/player";
 import { HeartIcon, NextIcon, PauseIcon, PlayIcon, QueueIcon } from "../../../components/Icons";
 import { Panel } from "../../../components/common/Panel";
 
-type Collection = "history" | "favorites" | "lists";
+export type CollectionTab = "history" | "favorites" | "lists";
 
-const TABS: Array<{ id: Collection; label: string }> = [
-  { id: "history", label: "播放记录" },
+const TABS: Array<{ id: CollectionTab; label: string }> = [
   { id: "favorites", label: "我喜欢" },
-  { id: "lists", label: "自定义列表" },
+  { id: "lists", label: "我的歌单" },
+  { id: "history", label: "播放记录" },
 ];
 
-export function LibraryCollections() {
+type Props = {
+  activeTab?: CollectionTab;
+  onTabChange?: (tab: CollectionTab) => void;
+};
+
+export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
   const { state, dispatch } = usePlayer();
-  const [collection, setCollection] = useState<Collection>("history");
+  const [internalCollection, setInternalCollection] = useState<CollectionTab>(activeTab ?? "favorites");
+  const collection = activeTab ?? internalCollection;
+  const setCollection = (next: CollectionTab) => {
+    setInternalCollection(next);
+    onTabChange?.(next);
+  };
   const [activeListId, setActiveListId] = useState<string | null>(state.customLists[0]?.id ?? null);
   const [newListName, setNewListName] = useState("");
 
@@ -44,27 +54,13 @@ export function LibraryCollections() {
             {tab.label}
           </button>
         ))}
-        <span className="ml-auto font-mono text-[10px] text-white/30">{tracks.length} ITEMS</span>
+        <span className="ml-auto font-mono text-[11px] text-white/35">{tracks.length} 首</span>
       </div>
 
       {collection === "lists" ? (
-        <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] px-4 py-3">
-          {state.customLists.map((list) => (
-            <button
-              key={list.id}
-              type="button"
-              onClick={() => setActiveListId(list.id)}
-              className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                activeListId === list.id
-                  ? "border-[var(--accent-dynamic)] bg-[var(--accent-dynamic)]/10 accent-text"
-                  : "border-white/10 text-white/55 hover:bg-white/10 hover:text-white"
-              }`}
-            >
-              {list.name} · {list.trackIds.length}
-            </button>
-          ))}
+        <div className="flex flex-col gap-3 border-b border-white/[0.08] px-4 py-3.5">
           <form
-            className="ml-auto flex gap-2"
+            className="flex w-full items-center gap-2"
             onSubmit={(event) => {
               event.preventDefault();
               if (!newListName.trim()) return;
@@ -75,14 +71,35 @@ export function LibraryCollections() {
             <input
               value={newListName}
               onChange={(event) => setNewListName(event.target.value)}
-              placeholder="新建列表"
-              aria-label="新建自定义列表"
-              className="w-28 rounded-full border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs text-white outline-none placeholder:text-white/35"
+              placeholder="输入新歌单名称…"
+              aria-label="新建歌单"
+              className="min-w-0 flex-1 rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-2 text-xs text-white outline-none placeholder:text-white/35 focus:border-white/25"
             />
-            <button type="submit" className="rounded-full bg-white px-3 py-1.5 text-xs font-medium text-[#0b0b0f]">
-              创建
+            <button
+              type="submit"
+              className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-medium text-[#0b0b0f] transition hover:opacity-90 active:scale-95"
+            >
+              新建歌单
             </button>
           </form>
+          {state.customLists.length ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {state.customLists.map((list) => (
+                <button
+                  key={list.id}
+                  type="button"
+                  onClick={() => setActiveListId(list.id)}
+                  className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                    activeListId === list.id
+                      ? "border-[var(--accent-dynamic)] bg-[var(--accent-dynamic)]/12 accent-text"
+                      : "border-white/10 text-white/60 hover:bg-white/10 hover:text-white"
+                  }`}
+                >
+                  {list.name} · {list.trackIds.length}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

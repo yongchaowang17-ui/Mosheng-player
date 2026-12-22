@@ -91,6 +91,22 @@ class BrowserAudioEngine {
   private listeners = new Set<EventListener>();
   private requestId = 0;
   private status: PlaybackStatus = "idle";
+  private mediaBound = false;
+  private fetchController: AbortController | null = null;
+
+  constructor() {
+    if (typeof window !== "undefined") {
+      const unlock = () => {
+        if (!this.context) this.createGraph();
+        if (this.context?.state === "suspended") {
+          void this.context.resume();
+        }
+        this.ensureMediaElement();
+      };
+      window.addEventListener("pointerdown", unlock, { passive: true });
+      window.addEventListener("keydown", unlock, { passive: true });
+    }
+  }
 
   subscribe(listener: EventListener): () => void {
     this.listeners.add(listener);
@@ -263,11 +279,57 @@ class BrowserAudioEngine {
     this.applyMediaPitch(media);
   }
 
-  private handleMediaEvent(event: keyof HTMLMediaElementEventMap, requestId: number, handler: () => void): void {
-    this.media?.addEventListener(event, () => {
-      if (requestId !== this.requestId) return;
-      handler();
-    });
+  private ensureMediaElement(): HTMLAudioElement {
+    if (!this.context) this.createGraph();
+    if (!this.media) {
+      const media = new Audio();
+      media.preload = "auto";
+      this.media = media;
+      this.connectMedia(media);
+    }
+    if (!this.mediaBound && this.media) {
+      const media = this.media;
+      this.mediaBound = true;
+      media.addEventListener("loadstart", () => {
+        if (this.requestId > 0) this.setStatus("loading");
+      });
+      media.addEventListener("loadedmetadata", () => {
+        if (this.requestId > 0) {
+          this.emit({ type: "time", currentTime: media.currentTime, duration: media.duration || 0 });
+        }
+      });
+      media.addEventListener("canplay", () => {
+        if (this.requestId > 0 && this.status === "loading") this.setStatus("paused");
+      });
+      media.addEventListener("playing", () => {
+        if (this.requestId > 0) this.setStatus("playing");
+      });
+      media.addEventListener("pause", () => {
+        if (this.requestId > 0 && this.status !== "error" && this.status !== "loading") {
+          this.setStatus("paused");
+        }
+      });
+      media.addEventListener("waiting", () => {
+        if (this.requestId > 0) this.setStatus("buffering");
+      });
+      media.addEventListener("timeupdate", () => {
+        if (this.requestId > 0) {
+          this.emit({ type: "time", currentTime: media.currentTime, duration: media.duration || 0 });
+        }
+      });
+      media.addEventListener("ended", () => {
+        if (this.requestId > 0) {
+          this.setStatus("paused");
+          this.emit({ type: "ended" });
+        }
+      });
+      media.addEventListener("error", () => {
+        if (this.requestId > 0 && media.getAttribute("src")) {
+          this.setStatus("error", media.error?.message || "音频加载失败");
+        }
+      });
+    }
+    return this.media;
   }
 
   async load(url: string, crossOrigin: "anonymous" | null = null): Promise<void> {
@@ -275,64 +337,53 @@ class BrowserAudioEngine {
     if (!this.context) throw new Error("Web Audio 不可用");
 
     const requestId = ++this.requestId;
-    this.media?.pause();
+    this.fetchController?.abort();
+    this.fetchController = null;
+    const media = this.ensureMediaElement();
+    media.pause();
     if (this.objectUrl) {
       URL.revokeObjectURL(this.objectUrl);
       this.objectUrl = null;
     }
-    this.media?.removeAttribute("src");
-    this.media?.load();
-    this.mediaSource?.disconnect();
-    this.mediaSource = null;
-
-    const media = new Audio();
-    media.preload = "auto";
-    media.crossOrigin = crossOrigin;
-    this.media = media;
-    this.connectMedia(media);
+    if (crossOrigin) {
+      media.crossOrigin = crossOrigin;
+    } else {
+      media.removeAttribute("crossorigin");
+    }
+    this.applyMediaPitch(media);
     this.setStatus("loading");
     this.emit({ type: "source", url });
-
-    this.handleMediaEvent("loadstart", requestId, () => this.setStatus("loading"));
-    this.handleMediaEvent("loadedmetadata", requestId, () =>
-      this.emit({ type: "time", currentTime: media.currentTime, duration: media.duration || 0 }),
-    );
-    this.handleMediaEvent("canplay", requestId, () => {
-      if (this.status === "loading") this.setStatus("paused");
-    });
-    this.handleMediaEvent("playing", requestId, () => this.setStatus("playing"));
-    this.handleMediaEvent("pause", requestId, () => {
-      if (this.status !== "error") this.setStatus("paused");
-    });
-    this.handleMediaEvent("waiting", requestId, () => this.setStatus("buffering"));
-    this.handleMediaEvent("timeupdate", requestId, () =>
-      this.emit({ type: "time", currentTime: media.currentTime, duration: media.duration || 0 }),
-    );
-    this.handleMediaEvent("ended", requestId, () => {
-      this.setStatus("paused");
-      this.emit({ type: "ended" });
-    });
-    this.handleMediaEvent("error", requestId, () =>
-      this.setStatus("error", media.error?.message || "音频加载失败"),
-    );
 
     let playableUrl = url;
     if (/^https?:\/\//i.test(url)) {
       const target = new URL(url, window.location.href);
       if (target.origin !== window.location.origin) {
         if (isTauriRuntime()) {
+          const controller = new AbortController();
+          this.fetchController = controller;
           try {
-            const response = await httpRequest(url, { connectTimeout: 15_000 });
+            const response = await httpRequest(url, {
+              connectTimeout: 15_000,
+              signal: controller.signal,
+            });
             if (!response.ok) throw new Error(`音频请求失败: ${response.status}`);
             playableUrl = URL.createObjectURL(await response.blob());
             this.objectUrl = playableUrl;
-          } catch {
+          } catch (error) {
+            if (controller.signal.aborted) {
+              throw new DOMException("Aborted", "AbortError");
+            }
             playableUrl = url;
+          } finally {
+            if (this.fetchController === controller) this.fetchController = null;
           }
         } else {
           playableUrl = `${window.location.origin}/__proxy/audio?target=${encodeURIComponent(url)}`;
         }
       }
+    }
+    if (requestId !== this.requestId) {
+      throw new DOMException("Aborted", "AbortError");
     }
     media.src = playableUrl;
     await new Promise<void>((resolve, reject) => {
@@ -373,7 +424,11 @@ class BrowserAudioEngine {
   }
 
   async play(): Promise<void> {
-    await this.ensureStarted();
+    if (!this.context) this.createGraph();
+    if (this.context?.state === "suspended") {
+      // 不阻塞 media.play()，避免在移动端异步切歌时挂起等待第二次点击
+      void this.context.resume().catch(() => undefined);
+    }
     if (!this.media) return;
     try {
       await this.media.play();
@@ -545,6 +600,15 @@ class TauriAudioEngine {
     this.status = "loading";
     this.emit({ type: "source", url: absoluteUrl });
     this.emit({ type: "status", status: "loading" });
+    if (isPageResource(absoluteUrl)) {
+      const assetPath = new URL(absoluteUrl).pathname;
+      try {
+        await invoke("player_load_asset", { path: assetPath });
+        return;
+      } catch {
+        // 开发模式下 Vite 资源未打入二进制包，回退到 fetch + player_load_bytes
+      }
+    }
     if (absoluteUrl.startsWith("blob:") || isPageResource(absoluteUrl)) {
       const response = await fetch(absoluteUrl);
       if (!response.ok) throw new Error(`本地音频资源读取失败: ${response.status}`);
@@ -568,8 +632,10 @@ class TauriAudioEngine {
     }
   }
 
-  pause(): void {
-    void invoke("player_pause");
+  pause(): Promise<void> {
+    return invoke("player_pause")
+      .then(() => undefined)
+      .catch(() => undefined);
   }
 
   seek(time: number): void {
@@ -624,16 +690,13 @@ class TauriAudioEngine {
   }
 }
 
-function isAndroidRuntime(): boolean {
-  return typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
-}
-
 const browserAudioEngine = new BrowserAudioEngine();
 const tauriAudioEngine = new TauriAudioEngine();
 
-// 桌面端使用原生 Rust(symphonia+cpal) 引擎；安卓端使用系统 WebView 硬件音频 + Web Audio DSP，避免大体积 IPC 传输与 oboe 兼容问题
-export const audioEngine: BrowserAudioEngine | TauriAudioEngine =
-  isTauriRuntime() && !isAndroidRuntime() ? tauriAudioEngine : browserAudioEngine;
+// 所有 Tauri 端（macOS / Windows / Linux / Android）统一使用原生 Rust(symphonia + cpal/oboe) 音频内核，避免 WebView 后台卡顿
+export const audioEngine: BrowserAudioEngine | TauriAudioEngine = isTauriRuntime()
+  ? tauriAudioEngine
+  : browserAudioEngine;
 
 if (typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
   (window as typeof window & { __moshengAudioEngine?: BrowserAudioEngine | TauriAudioEngine }).__moshengAudioEngine =

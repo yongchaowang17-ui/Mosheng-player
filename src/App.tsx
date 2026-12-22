@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { EqualizerPanel, FlowView, FloatingPlayer, QueueDrawer, WorkDetailView } from "./features/player";
 import { GlobalSearch } from "./components/GlobalSearch";
 import { HomeView } from "./features/home";
-import { ArtistView, ListView, OnlineLibraryView, PlatformSwitcherView } from "./features/library";
+import { ArtistView, ListView, OnlineLibraryView, PlatformSwitcherView, ProfileView } from "./features/library";
 import { SettingsView } from "./features/settings";
 import { Sidebar } from "./components/Sidebar";
 import { Toast } from "./components/Toast";
@@ -33,6 +33,7 @@ function MoshengApp() {
 
   useEffect(() => {
     const trackAccent = clampTrackColor(currentTrack.rawHsl);
+    document.documentElement.style.setProperty("--track-accent", trackAccent);
     applyAppearanceToDocument(loadAppearance(), trackAccent);
     const onAppearanceChange = (event: Event) => {
       const detail = (event as CustomEvent<AppearanceSettings>).detail;
@@ -194,6 +195,7 @@ function MoshengApp() {
           {state.view === "library" ? <OnlineLibraryView /> : null}
           {state.view === "platforms" ? <PlatformSwitcherView /> : null}
           {state.view === "list" ? <ListView /> : null}
+          {state.view === "profile" ? <ProfileView /> : null}
           {state.view === "settings" ? <SettingsView /> : null}
         </div>
       </main>

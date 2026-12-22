@@ -42,9 +42,11 @@ export function GlobalSearch() {
 
   useEffect(() => {
     const value = state.query.trim();
-    if (!value) {
-      setRemoteResults([]);
-      setSearchError(null);
+    if (!focused || !value) {
+      if (!value) {
+        setRemoteResults([]);
+        setSearchError(null);
+      }
       setSearching(false);
       return;
     }
@@ -67,7 +69,7 @@ export function GlobalSearch() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [state.query, searchKernel]);
+  }, [focused, state.query, searchKernel]);
 
   useEffect(() => {
     function focusSearch() {

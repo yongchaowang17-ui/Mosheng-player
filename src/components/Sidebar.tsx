@@ -1,6 +1,6 @@
 import { getAppIconSrc, useAppearance } from "../lib/appearance";
 import { usePlayer } from "../state/player";
-import { FlowIcon, HomeIcon, LibraryIcon, ListIcon, SearchIcon, SettingsIcon } from "./Icons";
+import { FlowIcon, HomeIcon, LibraryIcon, ListIcon, SearchIcon, SettingsIcon, UserIcon } from "./Icons";
 import type { View } from "../types";
 
 const discoverItems: Array<{ view: View; label: string; icon: typeof FlowIcon }> = [
@@ -19,7 +19,7 @@ const mobileTabItems: Array<{ view: View; label: string; icon: typeof FlowIcon }
   { view: "library", label: "在线", icon: LibraryIcon },
   { view: "flow", label: "播放", icon: FlowIcon },
   { view: "list", label: "本地", icon: ListIcon },
-  { view: "settings", label: "设置", icon: SettingsIcon },
+  { view: "profile", label: "我的", icon: UserIcon },
 ];
 
 export function Sidebar() {
@@ -106,10 +106,16 @@ export function Sidebar() {
         </div>
       </aside>
 
-      {state.view !== "flow" ? (
-        <nav className="mobile-tab-bar md:hidden" aria-label="底部导航">
+      {state.view !== "flow" ? <div className="mobile-bottom-scrim md:hidden" aria-hidden="true" /> : null}
+      <nav
+        className={`mobile-tab-bar md:hidden ${state.view === "flow" ? "mobile-tab-bar-flow" : ""}`}
+        aria-label="底部导航"
+      >
           {mobileTabItems.map(({ view, label, icon: Icon }) => {
-            const active = state.view === view || (view === "library" && state.view === "platforms");
+            const active =
+              state.view === view ||
+              (view === "library" && state.view === "platforms") ||
+              (view === "profile" && state.view === "settings");
             return (
               <button
                 key={view}
@@ -125,8 +131,7 @@ export function Sidebar() {
               </button>
             );
           })}
-        </nav>
-      ) : null}
+      </nav>
     </>
   );
 }

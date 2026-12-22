@@ -1,5 +1,6 @@
 import { Panel } from "../../../components/common/Panel";
 import { SectionHeader } from "../../../components/common/SectionHeader";
+import { usePlayer } from "../../../state/player";
 import { AppearancePanel } from "./AppearancePanel";
 import { AboutPanel } from "./AboutPanel";
 import { CachePanel } from "./CachePanel";
@@ -21,13 +22,23 @@ const MAC_SHORTCUTS = [
 ];
 
 export function SettingsView() {
+  const { dispatch } = usePlayer();
   return (
-    <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+20px)] md:px-12 md:pb-28 md:pt-20">
+    <section className="h-full overflow-y-auto px-4 pb-44 pt-[calc(var(--safe-top)+18px)] md:px-12 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-4xl">
         <SectionHeader
           eyebrow="Settings"
           title="设置与音源"
           description="所有音源均以本地脚本插件运行。无账号体系、无云端同步。"
+          action={
+            <button
+              type="button"
+              onClick={() => dispatch({ type: "setView", view: "profile" })}
+              className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.07] px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/[0.14] hover:text-white md:hidden"
+            >
+              <span>← 返回我的</span>
+            </button>
+          }
         />
         <SourceManager />
         <AppearancePanel />

@@ -1,6 +1,6 @@
 [package]
 name = "mosheng"
-version = "0.1.2"
+version = "0.1.3"
 description = "墨声 Mosheng local-first desktop music player"
 authors = ["Mosheng"]
 edition = "2021"

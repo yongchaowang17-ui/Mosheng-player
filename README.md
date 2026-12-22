@@ -10,7 +10,7 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![Rust](https://img.shields.io/badge/Rust-Native%20Audio-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-[下载地址](https://github.com/yongchaowang17-ui/Mosheng-player/releases) · [更新日志](https://github.com/yongchaowang17-ui/Mosheng-player/releases/tag/v0.1.2) · [问题反馈](https://github.com/yongchaowang17-ui/Mosheng-player/issues)
+[下载地址](https://github.com/yongchaowang17-ui/Mosheng-player/releases) · [更新日志](https://github.com/yongchaowang17-ui/Mosheng-player/releases/tag/v0.1.3) · [问题反馈](https://github.com/yongchaowang17-ui/Mosheng-player/issues)
 
 </div>
 
@@ -18,9 +18,9 @@
 
 ## ✨ 核心特性
 
-- **🎧 双引擎音频架构**
-  - **桌面端（macOS / Windows / Linux）**：原生 Rust 音频引擎（`symphonia` 解码 + `cpal` 音频输出），内置 10 段均衡器、低音增强、混响、声场展宽、响度与变速变调 DSP。
-  - **安卓端（Android）**：系统 WebView 硬件音频 + Web Audio DSP 管线，结合 `@tauri-apps/plugin-http` 跨域拉取在线流，完整支持 **Android 15/16（如澎湃 OS 4.0）16KB 内存页对齐**。
+- **🎧 全端原生 Rust 音频引擎**
+  - **macOS / Windows / Linux / Android** 统一运行原生 Rust 音频内核（`symphonia` 解码 + `cpal/oboe` 音频输出 + `player_load_asset` 零拷贝读取内置音频），支持 10 段均衡器、低音增强、混响、声场展宽、响度与变速变调 DSP，后台播放流畅不卡顿，完整支持 **Android 15/16（如澎湃 OS 4.0）16KB 内存页对齐**。
+  - 支持在设置中切换 **标准 128k / 高品 320k / 无损 FLAC / Hi-Res** 音质，并实时统计系统缓存、应用数据与已下载歌曲的真实磁盘占用（不设 2GB 缓存上限，支持一键清理）。
 - **🌐 五平台在线曲库与实时歌词**
   - 支持 **网易云（默认）、QQ、酷狗、酷我、咪咕** 五平台搜索、自动无限分页、专辑封面补全、实时滚动歌词（点击歌词跳转进度）以及全量/随机播放。
 - **🔌 LX 兼容音源脚本管理**
@@ -29,7 +29,7 @@
   - 支持在曲库列表、详情页和正在播放页将歌曲直接下载至本机音乐目录。
 - **🎨 水墨美学与 Apple Music 风格交互**
   - 内置 7 套配色主题（含「宣纸水墨」浅色主题与动态侧边栏配色）和 3 款原创内置图标（**水墨 / 经典 / 简约**）。
-  - **移动端专属体验**：`< 768px` 自动切换为悬浮苹果风格毛玻璃胶囊导航栏、双层悬浮迷你播放条（上一首 / 播放暂停 / 下一首）与滑动切歌/下拉关闭手势。
+  - **移动端专属体验**：`< 768px` 自动切换为随专辑变色的液态玻璃双胶囊悬浮底栏与迷你播放条、玻璃圆角待播抽屉、Apple Music 风格逐行渐变跟随歌词、小米澎湃 OS 超级岛/挖孔安全区与 `MediaSession` 联动，以及「我的」听歌足迹（累计听歌时长、累计听歌首数、我喜欢与自建歌单）。
   - **桌面端快捷键**：完整适配 macOS Apple Music 快捷键操作。
 
 ---

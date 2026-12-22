@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addTrack, TRACKS } from "../../../data/tracks";
 import {
   KugouSearchProvider,
@@ -124,13 +124,14 @@ export function useOnlineLibrary() {
     };
   }, [platform, query]);
 
-  function loadMore() {
+  const loadMore = useCallback(() => {
     if (
       platform === "local" ||
       !query ||
       loading ||
       loadingMore ||
       !hasMore ||
+      page >= 10 ||
       loadMoreControllerRef.current
     ) return;
     const controller = new AbortController();
@@ -143,12 +144,16 @@ export function useOnlineLibrary() {
       .search(query, controller.signal, nextPage)
       .then((results) => {
         if (controller.signal.aborted) return;
+        let addedCount = 0;
         setRemoteResults((previous) => {
           const seen = new Set(previous.map((result) => result.id));
-          return [...previous, ...results.filter((result) => !seen.has(result.id))];
+          const unique = results.filter((result) => !seen.has(result.id));
+          addedCount = unique.length;
+          return unique.length ? [...previous, ...unique] : previous;
         });
         setPage(nextPage);
-        setHasMore(results.length >= PAGE_SIZE);
+        // 若下一页没有新增去重曲目或达到页数上限，停止继续拉取
+        setHasMore(addedCount > 0 && results.length >= PAGE_SIZE && nextPage < 10);
       })
       .catch((caught) => {
         if (!controller.signal.aborted) {
@@ -161,7 +166,7 @@ export function useOnlineLibrary() {
           setLoadingMore(false);
         }
       });
-  }
+  }, [platform, query, loading, loadingMore, hasMore, page]);
 
   const visibleRows = useMemo<LibraryRow[]>(
     () =>

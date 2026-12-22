@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 mod commands;
 mod player;
@@ -150,6 +150,94 @@ async fn download_track_to_music(url: String, filename: String) -> Result<String
     Ok(target.to_string_lossy().into_owned())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageUsage {
+    cache_bytes: u64,
+    data_bytes: u64,
+    download_bytes: u64,
+    download_files: usize,
+    total_bytes: u64,
+}
+
+fn dir_size_and_count(path: &Path) -> (u64, usize) {
+    let mut bytes = 0u64;
+    let mut files = 0usize;
+    let Ok(entries) = fs::read_dir(path) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let (sub_bytes, sub_files) = dir_size_and_count(&p);
+            bytes = bytes.saturating_add(sub_bytes);
+            files = files.saturating_add(sub_files);
+        } else if let Ok(meta) = entry.metadata() {
+            bytes = bytes.saturating_add(meta.len());
+            files = files.saturating_add(1);
+        }
+    }
+    (bytes, files)
+}
+
+#[tauri::command]
+async fn get_storage_usage(app: tauri::AppHandle) -> Result<StorageUsage, String> {
+    let cache_dir = app.path().app_cache_dir().ok();
+    let data_dir = app.path().app_data_dir().ok();
+    let download_dir = resolve_download_dir().ok();
+
+    tokio::task::spawn_blocking(move || {
+        let (cache_bytes, _) = cache_dir
+            .as_deref()
+            .map(dir_size_and_count)
+            .unwrap_or((0, 0));
+        let (data_bytes, _) = data_dir
+            .as_deref()
+            .map(dir_size_and_count)
+            .unwrap_or((0, 0));
+        let (download_bytes, download_files) = download_dir
+            .as_deref()
+            .map(dir_size_and_count)
+            .unwrap_or((0, 0));
+        let total_bytes = cache_bytes
+            .saturating_add(data_bytes)
+            .saturating_add(download_bytes);
+        StorageUsage {
+            cache_bytes,
+            data_bytes,
+            download_bytes,
+            download_files,
+            total_bytes,
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn clear_app_cache(app: tauri::AppHandle) -> Result<u64, String> {
+    let Some(cache_dir) = app.path().app_cache_dir().ok() else {
+        return Ok(0);
+    };
+    tokio::task::spawn_blocking(move || {
+        let (before, _) = dir_size_and_count(&cache_dir);
+        if let Ok(entries) = fs::read_dir(&cache_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+        let (after, _) = dir_size_and_count(&cache_dir);
+        before.saturating_sub(after)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let audio_player = player::create_player().expect("failed to create native audio player");
@@ -172,7 +260,10 @@ pub fn run() {
             greet,
             scan_music_directory,
             download_track_to_music,
+            get_storage_usage,
+            clear_app_cache,
             commands::player::player_load,
+            commands::player::player_load_asset,
             commands::player::player_load_bytes,
             commands::player::player_play,
             commands::player::player_pause,

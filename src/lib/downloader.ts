@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isPageResource, isTauriRuntime, request } from "./http";
+import { loadPreferredQuality } from "./playbackPrefs";
 import {
   CacheSourceProvider,
   LocalSourceProvider,
@@ -67,7 +68,7 @@ export async function downloadTrack(
   sources: SourceConfig[],
 ): Promise<string> {
   const kernel = createKernel(sources);
-  const resolved = await kernel.resolve(track);
+  const resolved = await kernel.resolve(track, { quality: loadPreferredQuality() });
   const absoluteUrl = new URL(resolved.url, window.location.href).href;
   const baseName = sanitizeName(
     track.artist ? `${track.artist} - ${track.title}` : track.title,

@@ -38,22 +38,22 @@ export function HomeView() {
   }
 
   return (
-    <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+68px)] md:px-10 md:pb-28 md:pt-20">
+    <section className="h-full overflow-y-auto px-4 pb-44 pt-[calc(var(--safe-top)+64px)] md:px-10 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-6xl">
-        <div className="ink-keep-light relative overflow-hidden rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#231822] via-[#17171f] to-[#111116] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.22)] md:p-8">
-          <div className="relative z-10 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
-            <div className="max-w-lg">
-              <div className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-white/45">
+        <div className="ink-keep-light relative overflow-hidden rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#231822] via-[#17171f] to-[#111116] p-4 shadow-[0_24px_60px_rgba(0,0,0,0.22)] sm:p-6 md:p-8">
+          <div className="relative z-10 flex flex-row items-center justify-between gap-4 sm:gap-6">
+            <div className="min-w-0 max-w-lg flex-1">
+              <div className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.16em] text-white/45">
                 <span className="h-1.5 w-1.5 rounded-full accent-bg" />
                 <span>Listen Now</span>
               </div>
-              <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-white md:text-3xl">
+              <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-white md:text-3xl">
                 现在就听
               </h1>
-              <p className="mt-2 text-sm leading-6 text-white/55">
+              <p className="mt-1 truncate text-xs text-white/60 sm:text-sm">
                 {currentTrack.title} · {currentTrack.artist}
               </p>
-              <div className="mt-5 flex flex-wrap items-center gap-2.5">
+              <div className="mt-4 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -67,9 +67,9 @@ export function HomeView() {
                 <button
                   type="button"
                   onClick={() => dispatch({ type: "setView", view: "library" })}
-                  className="rounded-full border border-white/12 bg-white/[0.07] px-4 py-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.13] hover:text-white"
+                  className="rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.13] hover:text-white"
                 >
-                  浏览在线曲库
+                  在线曲库
                 </button>
               </div>
             </div>
@@ -77,7 +77,7 @@ export function HomeView() {
             <button
               type="button"
               onClick={() => dispatch({ type: "setView", view: "flow" })}
-              className="group relative hidden h-32 w-32 shrink-0 overflow-hidden rounded-2xl border border-white/15 shadow-2xl transition duration-300 hover:scale-[1.03] sm:block md:h-36 md:w-36"
+              className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/15 shadow-2xl transition duration-300 hover:scale-[1.03] sm:h-32 sm:w-32 sm:rounded-2xl md:h-36 md:w-36"
               style={{ background: currentTrack.cover }}
               aria-label={`打开 ${currentTrack.title}`}
             >
@@ -111,7 +111,7 @@ export function HomeView() {
           </button>
         </div>
 
-        <div className="mt-4 flex gap-3.5 overflow-x-auto pb-2">
+        <div className="no-scrollbar mt-4 flex gap-3.5 overflow-x-auto pb-1">
           {recentTracks.map(({ track, index }) => {
             const isCurrent = track.id === currentTrack.id;
             return (

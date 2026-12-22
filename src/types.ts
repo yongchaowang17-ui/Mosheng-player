@@ -1,4 +1,4 @@
-export type View = "home" | "flow" | "detail" | "artist" | "list" | "library" | "platforms" | "settings";
+export type View = "home" | "flow" | "detail" | "artist" | "list" | "library" | "platforms" | "profile" | "settings";
 export type SourcePlatform = "local" | "kw" | "kg" | "tx" | "wy" | "mg";
 export type PlayMode = "order" | "repeat-all" | "repeat-one" | "shuffle";
 

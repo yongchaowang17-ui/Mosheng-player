@@ -13,8 +13,8 @@ export function SectionHeader({ eyebrow, title, description, action, onTitleClic
     <div className="flex flex-col gap-1">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <span className="text-xs uppercase tracking-[0.18em] text-white/35">{eyebrow}</span>
-          <h2 className="mt-1 truncate text-2xl font-semibold text-white">
+          <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-white/40">{eyebrow}</span>
+          <h2 className="mt-1 truncate text-2xl font-semibold tracking-tight text-white">
             {onTitleClick ? (
               <button
                 type="button"

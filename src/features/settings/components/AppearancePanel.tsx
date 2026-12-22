@@ -40,7 +40,7 @@ export function AppearancePanel() {
         <button
           type="button"
           onClick={reset}
-          className="text-[11px] text-white/45 transition hover:text-white"
+          className="shrink-0 whitespace-nowrap text-[11px] text-white/45 transition hover:text-white"
         >
           恢复默认
         </button>

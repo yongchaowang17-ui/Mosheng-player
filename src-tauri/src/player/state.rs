@@ -418,6 +418,8 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
     }
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
+        let mut last_emitted_ms = u64::MAX;
+        let mut last_emitted_duration = u64::MAX;
         loop {
             interval.tick().await;
             if generation != shared.generation.load(Ordering::Acquire) {
@@ -439,11 +441,19 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
                 }
                 Err(_) => break,
             };
-            let _ = shared.events.send(PlayerEvent::Position {
-                current_ms,
-                duration_ms: (duration_ms > 0).then_some(duration_ms),
-                buffered_ms: duration_ms,
-            });
+            // 仅在播放中或进度/时长确实变化时才向前端发送事件，暂停时零唤醒省电
+            if status == PlayerStatus::Playing
+                || current_ms != last_emitted_ms
+                || duration_ms != last_emitted_duration
+            {
+                last_emitted_ms = current_ms;
+                last_emitted_duration = duration_ms;
+                let _ = shared.events.send(PlayerEvent::Position {
+                    current_ms,
+                    duration_ms: (duration_ms > 0).then_some(duration_ms),
+                    buffered_ms: duration_ms,
+                });
+            }
             if desired
                 && status == PlayerStatus::Playing
                 && duration_ms > 0

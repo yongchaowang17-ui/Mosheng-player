@@ -5,21 +5,21 @@
 墨声基于 **Tauri 2 + React 19 + TypeScript + Tailwind CSS v4 + Rust**，支持 macOS、Windows、Linux 与 Android。
 
 - **前端壳与状态**：`src/main.tsx`（入口）、`src/App.tsx`（视图切换与全局快捷键）、`src/state/player.tsx`（全局播放状态与队列）。
-- **双引擎音频**：`src/lib/audioEngine.ts`
-  - 桌面端：`TauriAudioEngine` → Rust 原生引擎（`src-tauri/src/player/`：`symphonia` 解码、`hls.rs`、`cpal` 懒初始化输出与 DSP）。
-  - 安卓端：`BrowserAudioEngine` → Android WebView 硬件 `<audio>` + Web Audio DSP，远程流经 `@tauri-apps/plugin-http` 绕过 CORS。
-- **音源与搜索**：
+- **原生音频内核**：`src/lib/audioEngine.ts`
+  - 全端 Tauri（macOS / Windows / Linux / Android）：`TauriAudioEngine` → Rust 原生引擎（`src-tauri/src/player/`：`symphonia` 解码、`hls.rs`、`cpal/oboe` 懒初始化输出与 DSP），内置资源经 `player_load_asset` 零拷贝读取；纯 Web 预览回退 `BrowserAudioEngine`。
+- **音源、搜索与偏好**：
   - `src/lib/lxSourceRuntime.ts`、`src/lib/sourceResolver.ts`：LX 兼容脚本加载与多源回退解析（`plugins/*.js` 独立于安装包）。
   - `src/lib/searchKernel.ts`、`src/lib/lyrics.ts`：网易（默认）/ QQ / 酷狗 / 酷我 / 咪咕搜索、封面与歌词解析。
-  - `src/lib/downloader.ts`、`src-tauri/src/lib.rs`：音乐下载。
+  - `src/lib/playbackPrefs.ts`、`src/lib/listeningStats.ts`、`src/lib/downloader.ts`：音质偏好、累计听歌统计与音乐下载。
 - **界面模块**：
-  - `src/components/`：侧边栏与移动端悬浮苹果风格导航栏（`Sidebar.tsx`）、迷你播放条（`FloatingPlayer.tsx`）、全局搜索（`GlobalSearch.tsx`）、提示条（`Toast.tsx`）。
-  - `src/features/`：`home`、`library`、`player`（`FlowView`、`LyricsPanel`、`EqualizerPanel`）、`settings`（`AppearancePanel`、`SourceManager`、`AboutPanel`）。
-  - 响应式断点 `768px`：桌面端左侧栏，移动端悬浮胶囊底栏与双层悬浮迷你播放条。
+  - `src/components/`：侧边栏与移动端随专辑变色液态玻璃导航栏（`Sidebar.tsx`）、胶囊迷你播放条（`FloatingPlayer.tsx`）、全局搜索（`GlobalSearch.tsx`）、提示条（`Toast.tsx`）。
+  - `src/features/`：`home`、`library`（含 `ProfileView` 我的页）、`player`（`FlowView`、`LyricsPanel`、`EqualizerPanel`）、`settings`（`AppearancePanel`、`SourceManager`、`CachePanel`、`AboutPanel`）。
+  - 响应式断点 `768px`：桌面端左侧栏，移动端液态玻璃双胶囊底栏与圆角抽屉。
 - **Tauri 后端与构建**：
-  - `src-tauri/src/commands/player.rs`：二进制 IPC（`player_load_bytes`）与播放控制命令。
+  - `src-tauri/src/commands/player.rs`：`player_load`、`player_load_asset`、`player_load_bytes` 与播放控制命令。
+  - `src-tauri/src/lib.rs`：`download_track_to_music`、`get_storage_usage`、`clear_app_cache`。
   - `src-tauri/build.rs`：Android 目标注入 16KB 页对齐与 C++ ABI 静态链接（`-static-libstdc++`、`c++_static`、`c++abi`）。
-  - `.github/workflows/release.yml`：Windows / Linux / Android 自动构建、16KB 与符号校验及 Release 发布。
+  - `.github/workflows/release.yml`：Windows / Linux / Android 自动构建、图标同步、16KB 与符号校验及 Release 发布。
 
 ## 命令
 

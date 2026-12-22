@@ -111,7 +111,9 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Initialize Android project
-        run: pnpm tauri android init --ci
+        run: |
+          pnpm tauri android init --ci
+          pnpm tauri icon src-tauri/icons/icon.png
 
       - name: Build Android release APK
         env:

@@ -17,6 +17,22 @@ pub fn player_load(
 }
 
 #[tauri::command]
+pub fn player_load_asset(
+    app: tauri::AppHandle,
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    path: String,
+) -> Result<(), String> {
+    let normalized = path.trim_start_matches('/');
+    let asset = app
+        .asset_resolver()
+        .get(normalized.to_string())
+        .ok_or_else(|| format!("未找到内置音频资源: {normalized}"))?;
+    player
+        .load(AudioSource::Bytes { data: asset.bytes })
+        .map_err(map_error)
+}
+
+#[tauri::command]
 pub fn player_load_bytes(
     player: State<'_, Arc<dyn AudioPlayer>>,
     request: tauri::ipc::Request<'_>,

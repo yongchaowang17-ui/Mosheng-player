@@ -166,18 +166,9 @@ export function FlowView() {
 
       <div
         data-tauri-drag-region
-        className="relative z-10 flex items-center justify-between px-5 pt-[calc(env(safe-area-inset-top,0px)+14px)] md:px-10 md:pt-7"
+        className="relative z-10 flex items-center justify-between px-5 pt-[calc(var(--safe-top)+10px)] md:px-10 md:pt-7"
       >
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            aria-label="收起正在播放"
-            onClick={() => dispatch({ type: "setView", view: state.previousView || "home" })}
-            className="flex items-center gap-1 rounded-full border border-white/10 bg-black/25 px-2.5 py-1.5 text-xs text-white/75 backdrop-blur-md transition hover:bg-white/15 hover:text-white"
-          >
-            <ChevronDownIcon className="h-4 w-4" />
-            <span className="hidden sm:inline">返回</span>
-          </button>
           {debugEnabled ? (
             <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/35 px-3.5 py-1.5 text-xs text-white/55 backdrop-blur-md">
               <span className="h-2 w-2 rounded-full accent-bg" />
@@ -189,15 +180,25 @@ export function FlowView() {
               <span>钳制后</span>
               <span className="font-mono accent-text">{colorLabel(currentTrack.rawHsl)}</span>
             </div>
-          ) : null}
+          ) : (
+            <div className="hidden text-[11px] text-white/45 sm:block">点击歌词跳转 · 拖动进度条定位</div>
+          )}
         </div>
-        <div className="hidden text-[11px] text-white/45 sm:block">点击歌词跳转 · 拖动进度条定位</div>
+        <button
+          type="button"
+          aria-label="收起正在播放"
+          onClick={() => dispatch({ type: "setView", view: state.previousView || "home" })}
+          className="ml-auto flex items-center gap-1 rounded-full border border-white/12 bg-black/25 px-2.5 py-1.5 text-xs text-white/80 backdrop-blur-md transition hover:bg-white/15 hover:text-white active:scale-95"
+        >
+          <span className="hidden sm:inline">收起</span>
+          <ChevronDownIcon className="h-4 w-4" />
+        </button>
       </div>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-6 pb-3 md:flex-row md:gap-12 md:px-14">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-5 pb-2 md:flex-row md:gap-12 md:px-14">
         <div className="flow-cover shrink-0">
           <CoverArt
-            sizeClass="aspect-square w-[min(48vw,190px)] sm:w-[220px] md:w-[280px]"
+            sizeClass="aspect-square w-[min(60vw,232px)] sm:w-[220px] md:w-[280px]"
             showHint={false}
           />
         </div>
@@ -205,10 +206,10 @@ export function FlowView() {
         <div className="flex min-h-0 w-full max-w-lg min-w-0 flex-col overflow-hidden">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h1 className="truncate text-[24px] font-bold leading-tight tracking-tight text-white sm:text-[30px] md:text-[34px]">
+              <h1 className="truncate text-xl font-bold leading-tight tracking-tight text-white sm:text-2xl md:text-3xl">
                 {currentTrack.title}
               </h1>
-              <p className="mt-1 truncate text-sm text-white/60 sm:text-base">
+              <p className="mt-1 truncate text-sm text-white/60">
                 {currentTrack.artist}
                 {currentTrack.album ? (
                   <>
@@ -259,7 +260,7 @@ export function FlowView() {
         </div>
       </div>
 
-      <div className="relative z-10 px-5 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] md:px-12 md:pb-7">
+      <div className="relative z-10 px-5 pb-[calc(env(safe-area-inset-bottom,0px)+86px)] md:px-12 md:pb-7">
         <div className="flex items-center gap-3 md:gap-4">
           <span className="w-10 shrink-0 text-[11px] tabular-nums text-white/60">
             {formatTime(displayTime)}
@@ -310,11 +311,8 @@ export function FlowView() {
           </button>
         </div>
 
-        <div className="mt-3 flex items-center justify-between gap-2">
-          <div className="hidden w-[160px] truncate text-xs text-white/45 md:block" title={statusLabel}>
-            {statusLabel}
-          </div>
-          <div className="mx-auto flex items-center gap-5 md:mx-0 md:gap-6">
+        <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+          <div className="flex items-center justify-self-start gap-2">
             <button
               type="button"
               title={`播放模式：${PLAY_MODE_LABEL[state.playMode]}`}
@@ -323,16 +321,22 @@ export function FlowView() {
                 dispatch({ type: "cyclePlayMode" });
               }}
               className={`rounded-full p-2 transition hover:bg-white/10 ${
-                state.playMode === "order" ? "text-white/45 hover:text-white" : "accent-text"
+                state.playMode === "order" ? "text-white/50 hover:text-white" : "accent-text"
               }`}
             >
               {renderPlayModeIcon()}
             </button>
+            <div className="hidden max-w-[140px] truncate text-xs text-white/45 md:block" title={statusLabel}>
+              {statusLabel}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-self-center gap-5 md:gap-7">
             <button
               type="button"
               aria-label="上一首"
               onClick={() => dispatch({ type: "prevTrack" })}
-              className="rounded-full p-1.5 text-white/80 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
+              className="rounded-full p-1.5 text-white/85 transition hover:text-white active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
             >
               <PreviousIcon className="h-6 w-6" />
             </button>
@@ -348,31 +352,13 @@ export function FlowView() {
               type="button"
               aria-label="下一首"
               onClick={() => dispatch({ type: "nextTrack" })}
-              className="rounded-full p-1.5 text-white/80 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
+              className="rounded-full p-1.5 text-white/85 transition hover:text-white active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
             >
               <NextIcon className="h-6 w-6" />
             </button>
-            <button
-              type="button"
-              aria-label="打开声音与音效"
-              aria-expanded={state.sound.eqOpen}
-              onClick={() => dispatch({ type: "toggleEq" })}
-              className={`rounded-full p-2.5 transition hover:bg-white/10 md:hidden ${
-                state.sound.eqOpen || !state.sound.bypass ? "accent-text" : "text-white/70 hover:text-white"
-              }`}
-            >
-              <EqualizerIcon className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              aria-label="打开播放队列"
-              onClick={() => dispatch({ type: "toggleQueue", open: true })}
-              className="rounded-full p-2.5 text-white/70 transition hover:bg-white/10 hover:text-white md:hidden"
-            >
-              <QueueIcon className="h-5 w-5" />
-            </button>
           </div>
-          <div className="hidden items-center justify-end gap-2 md:flex">
+
+          <div className="flex items-center justify-self-end gap-1 md:gap-2">
             <button
               type="button"
               aria-label="打开声音与音效"
@@ -384,7 +370,9 @@ export function FlowView() {
             >
               <EqualizerIcon className="h-5 w-5" />
             </button>
-            <VolumeControl />
+            <div className="hidden md:block">
+              <VolumeControl />
+            </div>
             <button
               type="button"
               aria-label="打开播放队列"
