@@ -1,4 +1,4 @@
-export type SurfacePreset = "obsidian" | "midnight" | "oled" | "charcoal";
+export type SurfacePreset = "obsidian" | "midnight" | "velvet" | "forest" | "charcoal" | "oled";
 export type AccentMode = "dynamic" | "fixed";
 export type LyricScale = "compact" | "normal" | "large";
 
@@ -11,11 +11,19 @@ export type AppearanceSettings = {
   lyricScale: LyricScale;
 };
 
-export const SURFACE_PRESETS: Array<{ id: SurfacePreset; label: string; bg: string; desc: string }> = [
-  { id: "obsidian", label: "深邃黑曜石", bg: "#0b0b0f", desc: "默认深色" },
-  { id: "midnight", label: "午夜墨蓝", bg: "#0a101d", desc: "冷调夜色" },
-  { id: "oled", label: "纯黑 OLED", bg: "#000000", desc: "极致对比" },
-  { id: "charcoal", label: "暖炭灰", bg: "#141316", desc: "柔和护眼" },
+export const SURFACE_PRESETS: Array<{
+  id: SurfacePreset;
+  label: string;
+  bg: string;
+  sidebarBg: string;
+  desc: string;
+}> = [
+  { id: "obsidian", label: "深邃黑曜石", bg: "#0f1016", sidebarBg: "rgba(24, 25, 34, 0.86)", desc: "经典深灰蓝" },
+  { id: "midnight", label: "午夜墨蓝", bg: "#0c1424", sidebarBg: "rgba(18, 29, 50, 0.88)", desc: "冷调海蓝" },
+  { id: "velvet", label: "暮光紫韵", bg: "#141020", sidebarBg: "rgba(30, 23, 46, 0.88)", desc: "深邃丝绒紫" },
+  { id: "forest", label: "松影墨绿", bg: "#0d1715", sidebarBg: "rgba(19, 34, 30, 0.88)", desc: "沉静冷绿" },
+  { id: "charcoal", label: "暖炭灰", bg: "#17161a", sidebarBg: "rgba(32, 30, 36, 0.88)", desc: "柔和护眼" },
+  { id: "oled", label: "纯黑 OLED", bg: "#000000", sidebarBg: "rgba(14, 14, 18, 0.92)", desc: "极致对比" },
 ];
 
 export const ACCENT_SWATCHES: Array<{ name: string; color: string }> = [
@@ -76,6 +84,7 @@ export function applyAppearanceToDocument(settings: AppearanceSettings, trackAcc
   const root = document.documentElement;
   const surface = SURFACE_PRESETS.find((item) => item.id === settings.surface) ?? SURFACE_PRESETS[0];
   root.style.setProperty("--bg-base", surface.bg);
+  root.style.setProperty("--sidebar-bg", surface.sidebarBg);
   root.style.setProperty(
     "--accent-dynamic",
     settings.accentMode === "fixed" ? settings.accentColor : trackAccent,

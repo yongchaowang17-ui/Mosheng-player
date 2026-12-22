@@ -37,8 +37,8 @@ export function Sidebar() {
         onClick={() => dispatch({ type: "setView", view })}
         className={`relative flex h-9 w-full items-center justify-start gap-2.5 rounded-lg px-2.5 text-[13px] transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a] ${
           active
-            ? "bg-white/[0.12] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-            : "text-white/60 hover:bg-white/[0.06] hover:text-white/95"
+            ? "sidebar-nav-active font-medium text-white"
+            : "text-white/65 hover:bg-white/[0.07] hover:text-white"
         }`}
       >
         <Icon className={`h-[17px] w-[17px] shrink-0 ${active ? "accent-text" : "text-white/50"}`} />
@@ -51,7 +51,7 @@ export function Sidebar() {
     <>
       <aside
         data-tauri-drag-region
-        className="z-30 hidden h-full w-[240px] shrink-0 flex-col justify-between border-r border-white/[0.07] bg-[rgba(18,18,22,0.78)] px-3.5 pb-4 pt-11 backdrop-blur-2xl md:flex"
+        className="desktop-sidebar z-30 hidden h-full w-[240px] shrink-0 flex-col justify-between border-r border-white/[0.09] px-3.5 pb-4 pt-11 backdrop-blur-2xl md:flex"
       >
         <div className="flex w-full flex-col gap-5">
           <div className="flex items-center gap-2.5 px-2" data-tauri-drag-region>

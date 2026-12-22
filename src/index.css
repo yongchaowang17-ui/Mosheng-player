@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --bg-base: #0b0b0f;
+  --bg-base: #0f1016;
+  --sidebar-bg: rgba(24, 25, 34, 0.86);
   --bg-surface: rgba(28, 28, 34, 0.62);
   --bg-surface-solid: #1c1c22;
   --text-primary: rgba(255, 255, 255, 0.94);
@@ -262,6 +263,18 @@ button.source-badge:hover {
     0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
+.desktop-sidebar {
+  background:
+    radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--accent-dynamic) 18%, transparent), transparent 55%),
+    var(--sidebar-bg);
+  transition: background 420ms ease;
+}
+
+.sidebar-nav-active {
+  background: color-mix(in srgb, var(--accent-dynamic) 20%, rgba(255, 255, 255, 0.08));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
 .mobile-tab-bar {
   position: fixed;
   right: 0;
@@ -310,7 +323,19 @@ button.source-badge:hover {
 }
 
 @media (min-width: 768px) {
-  .mobile-tab-bar {
+  .desktop-sidebar {
+  background:
+    radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--accent-dynamic) 18%, transparent), transparent 55%),
+    var(--sidebar-bg);
+  transition: background 420ms ease;
+}
+
+.sidebar-nav-active {
+  background: color-mix(in srgb, var(--accent-dynamic) 20%, rgba(255, 255, 255, 0.08));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.mobile-tab-bar {
     display: none !important;
   }
 

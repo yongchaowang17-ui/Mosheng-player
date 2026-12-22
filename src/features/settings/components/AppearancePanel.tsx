@@ -52,7 +52,7 @@ export function AppearancePanel() {
       <div className="mt-5 space-y-5">
         <div>
           <div className="text-xs text-white/60">背景基调</div>
-          <div className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             {SURFACE_PRESETS.map((item) => {
               const active = settings.surface === item.id;
               return (
