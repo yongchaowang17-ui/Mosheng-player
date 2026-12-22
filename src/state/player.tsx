@@ -1,0 +1,542 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  type Dispatch,
+  type ReactNode,
+} from "react";
+import { TRACKS } from "../data/tracks";
+import { BUILTIN_SOURCE_SCRIPTS } from "../data/sourceScripts";
+import { audioEngine, EQ_FREQUENCIES } from "../lib/audioEngine";
+import { EQ_PRESETS, REVERB_MODES, type ReverbMode } from "../lib/soundEffects";
+import {
+  CacheSourceProvider,
+  LocalSourceProvider,
+  RemoteSourceProvider,
+  ScriptSourceProvider,
+  SourceKernel,
+} from "../lib/sourceResolver";
+import { parseTime } from "../lib/color";
+import type { PlayerAction, PlayerState, SoundState, SourceConfig, Track, View } from "../types";
+
+const DEFAULT_SOUND: SoundState = {
+  volume: 0.68,
+  previousVolume: 0.68,
+  muted: false,
+  eqOpen: false,
+  bypass: false,
+  preset: "原声",
+  eq: Array(EQ_FREQUENCIES.length).fill(0),
+  bass: 0,
+  width: 0,
+  loudness: true,
+  reverb: 0,
+  reverbMode: "none",
+  inputGain: 100,
+  pitch: 1,
+  surroundEnabled: false,
+  surroundSpeed: 50,
+  surroundRadius: 5,
+  customEqPresets: [],
+};
+
+const SOUND_STORAGE_KEY = "mosheng.sound-settings.v1";
+const SOURCE_STORAGE_KEY = "mosheng.sources.v1";
+
+function loadSoundSettings(): SoundState {
+  if (typeof window === "undefined") return DEFAULT_SOUND;
+  try {
+    const raw = window.localStorage.getItem(SOUND_STORAGE_KEY);
+    if (!raw) return DEFAULT_SOUND;
+    const saved = JSON.parse(raw) as Partial<SoundState>;
+    const reverbMode = REVERB_MODES.some((mode) => mode.id === saved.reverbMode)
+      ? saved.reverbMode!
+      : DEFAULT_SOUND.reverbMode;
+    const savedInputGain = Number(saved.inputGain);
+    const savedPitch = Number(saved.pitch);
+    const savedSpeed = Number(saved.surroundSpeed);
+    const savedRadius = Number(saved.surroundRadius);
+    return {
+      ...DEFAULT_SOUND,
+      ...saved,
+      eqOpen: false,
+      eq: Array.isArray(saved.eq) && saved.eq.length === EQ_FREQUENCIES.length
+        ? saved.eq.map((value) => Math.min(15, Math.max(-15, Number(value) || 0)))
+        : [...DEFAULT_SOUND.eq],
+      reverbMode,
+      reverb: Math.min(100, Math.max(0, Number(saved.reverb) || 0)),
+      inputGain: Number.isFinite(savedInputGain)
+        ? Math.min(200, Math.max(0, savedInputGain))
+        : DEFAULT_SOUND.inputGain,
+      pitch: Number.isFinite(savedPitch)
+        ? Math.min(1.5, Math.max(0.5, savedPitch))
+        : DEFAULT_SOUND.pitch,
+      surroundSpeed: Number.isFinite(savedSpeed)
+        ? Math.min(100, Math.max(20, savedSpeed))
+        : DEFAULT_SOUND.surroundSpeed,
+      surroundRadius: Number.isFinite(savedRadius)
+        ? Math.min(30, Math.max(1, savedRadius))
+        : DEFAULT_SOUND.surroundRadius,
+      customEqPresets: Array.isArray(saved.customEqPresets) ? saved.customEqPresets : [],
+    };
+  } catch {
+    return DEFAULT_SOUND;
+  }
+}
+
+function loadSources(): SourceConfig[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SOURCE_STORAGE_KEY);
+    const saved = raw ? (JSON.parse(raw) as SourceConfig[]) : [];
+    if (!saved.length) return BUILTIN_SOURCE_SCRIPTS;
+    const builtinIds = new Set(BUILTIN_SOURCE_SCRIPTS.map((source) => source.id));
+    return [
+      ...BUILTIN_SOURCE_SCRIPTS.filter((source) => !saved.some((item) => item.id === source.id)),
+      ...saved.filter((source) => !builtinIds.has(source.id) || source.id.startsWith("script-")),
+    ];
+  } catch {
+    return BUILTIN_SOURCE_SCRIPTS;
+  }
+}
+
+function loadLibrary() {
+  if (typeof window === "undefined") return { playHistory: [], favorites: [], customLists: [] };
+  try {
+    const raw = window.localStorage.getItem("mosheng.library.v1");
+    if (!raw) return { playHistory: [], favorites: [], customLists: [] };
+    const saved = JSON.parse(raw) as {
+      playHistory?: string[];
+      favorites?: string[];
+      customLists?: PlayerState["customLists"];
+    };
+    return {
+      playHistory: Array.isArray(saved.playHistory) ? saved.playHistory : [],
+      favorites: Array.isArray(saved.favorites) ? saved.favorites : [],
+      customLists: Array.isArray(saved.customLists) ? saved.customLists : [],
+    };
+  } catch {
+    return { playHistory: [], favorites: [], customLists: [] };
+  }
+}
+
+const initialState: PlayerState = {
+  view: "home",
+  currentIndex: 0,
+  isPlaying: false,
+  isLiked: false,
+  isLocalFallback: false,
+  query: "",
+  queueOpen: false,
+  elapsed: 0,
+  audioDuration: 0,
+  playbackStatus: "idle",
+  playbackError: null,
+  sourceUrl: null,
+  activePlatform: "kw",
+  selectedArtist: null,
+  sources: loadSources(),
+  ...loadLibrary(),
+  sound: loadSoundSettings(),
+  toast: null,
+};
+
+function clampIndex(index: number): number {
+  return Math.min(TRACKS.length - 1, Math.max(0, index));
+}
+
+function trackAt(index: number): Track {
+  return TRACKS[clampIndex(index)];
+}
+
+function reducer(state: PlayerState, action: PlayerAction): PlayerState {
+  switch (action.type) {
+    case "setView":
+      return { ...state, view: action.view };
+    case "selectTrack": {
+      const index = clampIndex(action.index);
+      const track = trackAt(index);
+      return {
+        ...state,
+        currentIndex: index,
+        elapsed: 0,
+        audioDuration: 0,
+        playbackStatus: "idle",
+        playbackError: null,
+        sourceUrl: null,
+        isPlaying: true,
+        isLiked: false,
+        playHistory: [track.id, ...state.playHistory.filter((id) => id !== track.id)].slice(0, 50),
+      };
+    }
+    case "nextTrack":
+      return reducer(state, {
+        type: "selectTrack",
+        index: (state.currentIndex + 1) % TRACKS.length,
+      });
+    case "prevTrack":
+      return reducer(state, {
+        type: "selectTrack",
+        index: (state.currentIndex - 1 + TRACKS.length) % TRACKS.length,
+      });
+    case "togglePlay":
+      return { ...state, isPlaying: !state.isPlaying };
+    case "toggleLike":
+      return { ...state, isLiked: !state.isLiked };
+    case "toggleMode":
+      return { ...state, isLocalFallback: !state.isLocalFallback };
+    case "setQuery":
+      return { ...state, query: action.query };
+    case "toggleQueue":
+      return { ...state, queueOpen: action.open ?? !state.queueOpen };
+    case "setVolume": {
+      const volume = Math.min(1, Math.max(0, action.volume));
+      return {
+        ...state,
+        sound: {
+          ...state.sound,
+          volume,
+          previousVolume: volume > 0 ? volume : state.sound.previousVolume,
+          muted: volume === 0 ? false : state.sound.muted,
+        },
+      };
+    }
+    case "toggleMute": {
+      const muted = !state.sound.muted;
+      return {
+        ...state,
+        sound: {
+          ...state.sound,
+          muted,
+          volume: muted ? 0 : state.sound.previousVolume || 0.68,
+        },
+      };
+    }
+    case "toggleEq":
+      return { ...state, sound: { ...state.sound, eqOpen: !state.sound.eqOpen } };
+    case "toggleBypass":
+      return { ...state, sound: { ...state.sound, bypass: !state.sound.bypass } };
+    case "setPreset": {
+      const builtin = EQ_PRESETS.find((preset) => preset.name === action.preset);
+      const custom = state.sound.customEqPresets.find((preset) => preset.name === action.preset);
+      const values = builtin?.values ?? custom?.values ?? state.sound.eq;
+      return {
+        ...state,
+        sound: { ...state.sound, bypass: false, preset: action.preset, eq: [...values] },
+      };
+    }
+    case "setEqBand": {
+      const eq = [...state.sound.eq];
+      eq[action.index] = Math.min(15, Math.max(-15, action.value));
+      return { ...state, sound: { ...state.sound, bypass: false, preset: "自定义", eq } };
+    }
+    case "resetEq":
+      return {
+        ...state,
+        sound: { ...state.sound, bypass: false, preset: "原声", eq: Array(EQ_FREQUENCIES.length).fill(0) },
+      };
+    case "setBass":
+      return { ...state, sound: { ...state.sound, bypass: false, bass: Math.min(12, Math.max(-12, action.value)) } };
+    case "setWidth":
+      return { ...state, sound: { ...state.sound, bypass: false, width: Math.min(100, Math.max(-100, action.value)) } };
+    case "toggleLoudness":
+      return { ...state, sound: { ...state.sound, loudness: !state.sound.loudness } };
+    case "setReverb":
+      return { ...state, sound: { ...state.sound, bypass: false, reverb: Math.min(100, Math.max(0, action.value)) } };
+    case "setReverbMode": {
+      const mode = REVERB_MODES.find((item) => item.id === action.mode);
+      return {
+        ...state,
+        sound: {
+          ...state.sound,
+          bypass: false,
+          reverbMode: action.mode,
+          reverb: mode ? mode.wet : 0,
+        },
+      };
+    }
+    case "setInputGain":
+      return { ...state, sound: { ...state.sound, bypass: false, inputGain: Math.min(200, Math.max(0, action.value)) } };
+    case "setPitch":
+      return { ...state, sound: { ...state.sound, bypass: false, pitch: Math.min(1.5, Math.max(0.5, action.value)) } };
+    case "toggleSurround":
+      return { ...state, sound: { ...state.sound, bypass: false, surroundEnabled: !state.sound.surroundEnabled } };
+    case "setSurroundSpeed":
+      return {
+        ...state,
+        sound: { ...state.sound, bypass: false, surroundSpeed: Math.min(100, Math.max(20, action.value)) },
+      };
+    case "setSurroundRadius":
+      return {
+        ...state,
+        sound: { ...state.sound, bypass: false, surroundRadius: Math.min(30, Math.max(1, action.value)) },
+      };
+    case "saveEqPreset": {
+      const name = action.name.trim() || `自定义 ${state.sound.customEqPresets.length + 1}`;
+      const preset = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name,
+        values: [...state.sound.eq],
+      };
+      return {
+        ...state,
+        sound: {
+          ...state.sound,
+          preset: name,
+          customEqPresets: [...state.sound.customEqPresets, preset].slice(-31),
+        },
+      };
+    }
+    case "removeEqPreset":
+      return {
+        ...state,
+        sound: {
+          ...state.sound,
+          customEqPresets: state.sound.customEqPresets.filter((preset) => preset.id !== action.id),
+          preset: state.sound.preset === state.sound.customEqPresets.find((preset) => preset.id === action.id)?.name
+            ? "自定义"
+            : state.sound.preset,
+        },
+      };
+    case "setElapsed": {
+      const duration = state.audioDuration || parseTime(trackAt(state.currentIndex).duration);
+      return { ...state, elapsed: Math.min(duration, Math.max(0, action.elapsed)) };
+    }
+    case "setPlaybackStatus":
+      return {
+        ...state,
+        playbackStatus: action.status,
+        playbackError: action.status === "error" ? action.error ?? "播放失败" : null,
+      };
+    case "setPlaybackTime": {
+      const currentTime = Number.isFinite(action.currentTime) ? action.currentTime : 0;
+      const duration = Number.isFinite(action.duration) ? action.duration : 0;
+      return {
+        ...state,
+        elapsed: Math.max(0, currentTime),
+        audioDuration: Math.max(0, duration),
+      };
+    }
+    case "setSourceUrl":
+      return { ...state, sourceUrl: action.url };
+    case "setActivePlatform":
+      return { ...state, activePlatform: action.platform };
+    case "setArtist":
+      return { ...state, selectedArtist: action.artist };
+    case "setSources":
+      return { ...state, sources: action.sources };
+    case "addSource":
+      return { ...state, sources: [...state.sources, action.source] };
+    case "removeSource":
+      return { ...state, sources: state.sources.filter((source) => source.id !== action.id) };
+    case "toggleSource":
+      return {
+        ...state,
+        sources: state.sources.map((source) =>
+          source.id === action.id ? { ...source, enabled: !source.enabled } : source,
+        ),
+      };
+    case "toggleFavorite":
+      return {
+        ...state,
+        favorites: state.favorites.includes(action.trackId)
+          ? state.favorites.filter((id) => id !== action.trackId)
+          : [action.trackId, ...state.favorites],
+      };
+    case "createList":
+      return {
+        ...state,
+        customLists: [
+          ...state.customLists,
+          { id: `list-${Date.now()}`, name: action.name.trim() || "新建列表", trackIds: [] },
+        ],
+      };
+    case "removeList":
+      return { ...state, customLists: state.customLists.filter((list) => list.id !== action.id) };
+    case "addTrackToList":
+      return {
+        ...state,
+        customLists: state.customLists.map((list) =>
+          list.id === action.listId && !list.trackIds.includes(action.trackId)
+            ? { ...list, trackIds: [...list.trackIds, action.trackId] }
+            : list,
+        ),
+      };
+    case "removeTrackFromList":
+      return {
+        ...state,
+        customLists: state.customLists.map((list) =>
+          list.id === action.listId
+            ? { ...list, trackIds: list.trackIds.filter((id) => id !== action.trackId) }
+            : list,
+        ),
+      };
+    case "showToast":
+      return {
+        ...state,
+        toast: { message: action.message, key: Date.now() },
+      };
+    case "hideToast":
+      return { ...state, toast: null };
+    default:
+      return state;
+  }
+}
+
+type PlayerContextValue = {
+  state: PlayerState;
+  dispatch: Dispatch<PlayerAction>;
+  currentTrack: Track;
+  visibleTracks: Track[];
+};
+
+const PlayerContext = createContext<PlayerContextValue | null>(null);
+
+export function PlayerProvider({ children }: { children: ReactNode }) {
+  const [state, dispatch] = useReducer(reducer, initialState);
+  const currentTrack = trackAt(state.currentIndex);
+  const shouldPlayRef = useRef(state.isPlaying);
+  shouldPlayRef.current = state.isPlaying;
+  const sourceResolver = useMemo(
+    () => {
+      const remoteProviders = state.sources
+        .filter((source) => source.enabled && source.kind !== "local")
+        .map(
+          (source) => source.kind === "script"
+            ? new ScriptSourceProvider(
+                { id: source.id, name: source.name, script: source.script, scriptUrl: source.scriptUrl },
+                source.priority,
+              )
+            : new RemoteSourceProvider(source.id, source.priority, async (track, options, signal) => {
+              const endpoint = new URL(source.endpoint, window.location.href);
+              endpoint.searchParams.set("id", track.id);
+              if (options.quality) endpoint.searchParams.set("quality", options.quality);
+              const response = await fetch(endpoint, {
+                signal,
+                headers: { Accept: "application/json" },
+              });
+              if (!response.ok) throw new Error(`${source.name} 返回 ${response.status}`);
+              const payload = (await response.json()) as { url?: string; data?: { url?: string } };
+              const url = payload.url ?? payload.data?.url;
+              if (!url) throw new Error(`${source.name} 未返回可播放 URL`);
+              return url;
+            }),
+        );
+      return new SourceKernel(
+        [new LocalSourceProvider(), new CacheSourceProvider(), ...remoteProviders],
+        { timeoutMs: 8000 },
+      );
+    },
+    [state.sources],
+  );
+
+  useEffect(() => {
+    return audioEngine.subscribe((event) => {
+      if (event.type === "status") {
+        dispatch({ type: "setPlaybackStatus", status: event.status, error: event.error ?? null });
+      } else if (event.type === "time") {
+        dispatch({ type: "setPlaybackTime", currentTime: event.currentTime, duration: event.duration });
+      } else if (event.type === "source") {
+        dispatch({ type: "setSourceUrl", url: event.url });
+      } else if (event.type === "ended") {
+        dispatch({ type: "nextTrack" });
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    void audioEngine.setPlaying(state.isPlaying);
+  }, [state.isPlaying]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    void sourceResolver
+      .resolve(currentTrack, {}, controller.signal)
+      .then(async (source) => {
+        if (cancelled) return;
+        await audioEngine.load(source.url, source.crossOrigin);
+        if (!cancelled && shouldPlayRef.current) await audioEngine.play();
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : "音源解析失败";
+          dispatch({ type: "setPlaybackStatus", status: "error", error: message });
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [currentTrack, sourceResolver]);
+
+  useEffect(() => {
+    audioEngine.applySettings({
+      volume: state.sound.volume,
+      muted: state.sound.muted,
+      eq: state.sound.eq,
+      bypass: state.sound.bypass,
+      bass: state.sound.bass,
+      width: state.sound.width,
+      loudness: state.sound.loudness,
+      reverb: state.sound.reverb,
+      reverbMode: state.sound.reverbMode,
+      inputGain: state.sound.inputGain,
+      pitch: state.sound.pitch,
+      surroundEnabled: state.sound.surroundEnabled,
+      surroundSpeed: state.sound.surroundSpeed,
+      surroundRadius: state.sound.surroundRadius,
+    });
+  }, [state.sound]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify(state.sound));
+      window.localStorage.setItem(SOURCE_STORAGE_KEY, JSON.stringify(state.sources));
+      window.localStorage.setItem(
+        "mosheng.library.v1",
+        JSON.stringify({
+          playHistory: state.playHistory,
+          favorites: state.favorites,
+          customLists: state.customLists,
+        }),
+      );
+    } catch {
+      // Storage can be unavailable in private or restricted webviews.
+    }
+  }, [state.sound, state.sources, state.playHistory, state.favorites, state.customLists]);
+
+  const value = useMemo(() => {
+    const query = state.query.trim().toLowerCase();
+    const visibleTracks = TRACKS.filter(
+      (track) =>
+        !query ||
+        track.title.toLowerCase().includes(query) ||
+        track.artist.toLowerCase().includes(query) ||
+        track.album.toLowerCase().includes(query),
+    );
+
+    return {
+      state,
+      dispatch,
+      currentTrack,
+      visibleTracks,
+    };
+  }, [state]);
+
+  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
+}
+
+export function usePlayer(): PlayerContextValue {
+  const context = useContext(PlayerContext);
+  if (!context) throw new Error("usePlayer must be used inside PlayerProvider");
+  return context;
+}
+
+export function isView(value: string): value is View {
+  return value === "home" || value === "flow" || value === "detail" || value === "artist" || value === "list" || value === "library" || value === "platforms" || value === "settings";
+}

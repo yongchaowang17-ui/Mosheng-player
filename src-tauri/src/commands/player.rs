@@ -1,0 +1,77 @@
+use std::sync::Arc;
+
+use tauri::State;
+
+use crate::player::{AudioPlayer, AudioSource, EffectSettings, PlayerSnapshot};
+
+fn map_error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[tauri::command]
+pub fn player_load(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    source: AudioSource,
+) -> Result<(), String> {
+    player.load(source).map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_load_bytes(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    player.load(AudioSource::Bytes { data }).map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_play(player: State<'_, Arc<dyn AudioPlayer>>) -> Result<(), String> {
+    player.play().map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_pause(player: State<'_, Arc<dyn AudioPlayer>>) -> Result<(), String> {
+    player.pause().map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_seek(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    position_ms: u64,
+) -> Result<(), String> {
+    player.seek(position_ms).map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_stop(player: State<'_, Arc<dyn AudioPlayer>>) -> Result<(), String> {
+    player.stop().map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_set_volume(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    volume: f32,
+) -> Result<(), String> {
+    player.set_volume(volume).map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_set_playback_rate(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    rate: f32,
+) -> Result<(), String> {
+    player.set_playback_rate(rate).map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_apply_effects(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    effects: EffectSettings,
+) -> Result<(), String> {
+    player.apply_effects(effects).map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_snapshot(player: State<'_, Arc<dyn AudioPlayer>>) -> Result<PlayerSnapshot, String> {
+    player.snapshot().map_err(map_error)
+}

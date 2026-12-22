@@ -1,0 +1,15 @@
+{
+  "identifier": "default",
+  "description": "Default capability for the main Mosheng window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://*" },
+        { "url": "http://*" }
+      ]
+    }
+  ]
+}

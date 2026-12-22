@@ -1,0 +1,31 @@
+[package]
+name = "mosheng"
+version = "0.1.0"
+description = "墨声 Mosheng local-first desktop music player"
+authors = ["Mosheng"]
+edition = "2021"
+
+[lib]
+name = "mosheng_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-http = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "0.12", features = ["rustls-tls", "stream", "gzip", "blocking"] }
+url = "2"
+bytes = "1"
+futures-util = "0.3"
+symphonia = { version = "0.5", features = ["mp3", "aac", "flac", "ogg", "vorbis", "wav", "pcm", "isomp4"] }
+cpal = "0.15"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+cipher = "0.4"
+thiserror = "2"
+tracing = "0.1"
