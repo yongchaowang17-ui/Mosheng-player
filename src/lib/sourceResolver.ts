@@ -50,7 +50,7 @@ export type SourceKernelEvent =
   | { type: "resolved"; trackId: string; source: ResolvedAudioSource }
   | { type: "failed"; trackId: string; error: unknown };
 
-const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "file:", "blob:", "asset:", "data:"]);
+const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "file:", "blob:", "asset:", "data:", "tauri:"]);
 
 function abortError(): DOMException {
   return new DOMException("Aborted", "AbortError");
