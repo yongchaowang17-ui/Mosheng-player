@@ -1,8 +1,9 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { colorLabel, formatTime, parseTime } from "../lib/color";
 import { audioEngine } from "../lib/audioEngine";
 import { usePlayer } from "../state/player";
 import {
+  ChevronDownIcon,
   EqualizerIcon,
   HeartIcon,
   NextIcon,
@@ -10,16 +11,32 @@ import {
   PlayIcon,
   PreviousIcon,
   QueueIcon,
+  RepeatIcon,
+  RepeatOneIcon,
+  ShuffleIcon,
 } from "./Icons";
 import { VolumeControl } from "./VolumeControl";
 import { CoverArt } from "../features/player/components/CoverArt";
 import { LyricsPanel } from "../features/player/components/LyricsPanel";
+import type { PlayMode } from "../types";
+
+const PLAY_MODE_LABEL: Record<PlayMode, string> = {
+  "repeat-all": "列表循环",
+  "repeat-one": "单曲循环",
+  shuffle: "随机播放",
+  order: "顺序播放",
+};
 
 export function FlowView() {
   const { state, dispatch, currentTrack } = usePlayer();
   const wheelLocked = useRef(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
   const duration = state.audioDuration || parseTime(currentTrack.duration);
-  const progress = duration > 0 ? (state.elapsed / duration) * 100 : 0;
+  const displayTime = scrubTime ?? state.elapsed;
+  const progress = duration > 0 ? Math.min(100, Math.max(0, (displayTime / duration) * 100)) : 0;
+
   const statusLabel = {
     idle: "就绪",
     loading: "加载中",
@@ -30,6 +47,7 @@ export function FlowView() {
     ended: "已结束",
     error: state.playbackError || "播放失败",
   }[state.playbackStatus];
+
   const debugEnabled = useMemo(
     () => new URLSearchParams(window.location.search).has("debug"),
     [],
@@ -46,10 +64,7 @@ export function FlowView() {
           (style.overflowY === "auto" || style.overflowY === "scroll") &&
           node.scrollHeight > node.clientHeight + 2;
         if (scrollable) {
-          const atTop = node.scrollTop <= 0 && event.deltaY < 0;
-          const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 2 && event.deltaY > 0;
-          if (!atTop && !atBottom) return;
-          break;
+          return;
         }
         node = node.parentElement;
       }
@@ -61,74 +76,137 @@ export function FlowView() {
     }, 450);
   }
 
-  function handleProgressClick(event: React.MouseEvent<HTMLDivElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const nextTime = ratio * duration;
+  function calcTimeFromClientX(clientX: number): number {
+    const rect = progressRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width || duration <= 0) return 0;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return ratio * duration;
+  }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (duration <= 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setScrubTime(calcTimeFromClientX(event.clientX));
+  }
+
+  function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (scrubTime === null) return;
+    setScrubTime(calcTimeFromClientX(event.clientX));
+  }
+
+  function handlePointerUp(event: React.PointerEvent<HTMLDivElement>) {
+    if (scrubTime === null) return;
+    const nextTime = calcTimeFromClientX(event.clientX);
+    setScrubTime(null);
     audioEngine.seek(nextTime);
     dispatch({ type: "setElapsed", elapsed: nextTime });
   }
+
+  function renderPlayModeIcon() {
+    if (state.playMode === "repeat-one") return <RepeatOneIcon className="h-4 w-4" />;
+    if (state.playMode === "shuffle") return <ShuffleIcon className="h-4 w-4" />;
+    return <RepeatIcon className="h-4 w-4" />;
+  }
+
+  const ambientStyle = currentTrack.imageUrl
+    ? { backgroundImage: `url("${currentTrack.imageUrl}"), ${currentTrack.cover}` }
+    : { backgroundImage: currentTrack.cover };
 
   return (
     <section
       id="view-flow"
       className="relative flex h-full w-full flex-col justify-between overflow-hidden"
       onWheel={handleWheel}
+      onTouchStart={(event) => {
+        const touch = event.touches[0];
+        if (!touch) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest(".progress-wrap, .lyrics-scroll, input")) {
+          touchStartRef.current = null;
+          return;
+        }
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+      }}
+      onTouchEnd={(event) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        const touch = event.changedTouches[0];
+        if (!start || !touch) return;
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          dispatch({ type: dx < 0 ? "nextTrack" : "prevTrack" });
+        } else if (dy > 96 && dy > Math.abs(dx) * 1.5) {
+          dispatch({ type: "setView", view: state.previousView || "home" });
+        }
+      }}
     >
-      <div
-        className="ambient-layer"
-        style={{ backgroundImage: currentTrack.cover }}
-        aria-hidden="true"
-      />
+      <div className="ambient-layer" style={ambientStyle} aria-hidden="true" />
       <div className="bottom-scrim" aria-hidden="true" />
 
-      <div className="relative z-10 flex items-center justify-between px-6 pt-5 md:px-10">
-        {debugEnabled ? (
-          <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/35 px-3.5 py-1.5 text-xs text-white/55 backdrop-blur-md">
-            <span className="h-2 w-2 rounded-full accent-bg" />
-            <span>原色</span>
-            <span className="font-mono text-white/75">
-              hsl({currentTrack.rawHsl.h}, {currentTrack.rawHsl.s}%, {currentTrack.rawHsl.l}%)
-            </span>
-            <span className="opacity-40">→</span>
-            <span>钳制后</span>
-            <span className="font-mono accent-text">{colorLabel(currentTrack.rawHsl)}</span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 text-xs text-white/45">
-            <span className="h-1.5 w-1.5 rounded-full accent-bg" />
-            <span>墨声 Mosheng</span>
-          </div>
-        )}
-        <div className="hidden text-[11px] text-white/45 sm:block">滚轮上下滑切歌</div>
+      <div
+        data-tauri-drag-region
+        className="relative z-10 flex items-center justify-between px-5 pt-[calc(env(safe-area-inset-top,0px)+14px)] md:px-10 md:pt-7"
+      >
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            aria-label="收起正在播放"
+            onClick={() => dispatch({ type: "setView", view: state.previousView || "home" })}
+            className="flex items-center gap-1 rounded-full border border-white/10 bg-black/25 px-2.5 py-1.5 text-xs text-white/75 backdrop-blur-md transition hover:bg-white/15 hover:text-white"
+          >
+            <ChevronDownIcon className="h-4 w-4" />
+            <span className="hidden sm:inline">返回</span>
+          </button>
+          {debugEnabled ? (
+            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/35 px-3.5 py-1.5 text-xs text-white/55 backdrop-blur-md">
+              <span className="h-2 w-2 rounded-full accent-bg" />
+              <span>原色</span>
+              <span className="font-mono text-white/75">
+                hsl({currentTrack.rawHsl.h}, {currentTrack.rawHsl.s}%, {currentTrack.rawHsl.l}%)
+              </span>
+              <span className="opacity-40">→</span>
+              <span>钳制后</span>
+              <span className="font-mono accent-text">{colorLabel(currentTrack.rawHsl)}</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="hidden text-[11px] text-white/45 sm:block">点击歌词跳转 · 拖动进度条定位</div>
       </div>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-6 pb-4 md:flex-row md:gap-12 md:px-14">
-        <div className="flow-cover hidden shrink-0 sm:block">
-          <CoverArt sizeClass="aspect-square w-[min(42vw,220px)] md:w-[260px]" />
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-6 pb-3 md:flex-row md:gap-12 md:px-14">
+        <div className="flow-cover shrink-0">
+          <CoverArt
+            sizeClass="aspect-square w-[min(48vw,190px)] sm:w-[220px] md:w-[280px]"
+            showHint={false}
+          />
         </div>
 
         <div className="flex min-h-0 w-full max-w-lg min-w-0 flex-col overflow-hidden">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h1 className="truncate text-[30px] font-bold leading-tight tracking-tight text-white md:text-[34px]">
+              <h1 className="truncate text-[24px] font-bold leading-tight tracking-tight text-white sm:text-[30px] md:text-[34px]">
                 {currentTrack.title}
               </h1>
-              <p className="mt-1.5 truncate text-base text-white/60">
+              <p className="mt-1 truncate text-sm text-white/60 sm:text-base">
                 {currentTrack.artist}
-                <span className="mx-2 opacity-40">·</span>
-                {currentTrack.album}
+                {currentTrack.album ? (
+                  <>
+                    <span className="mx-2 opacity-40">·</span>
+                    {currentTrack.album}
+                  </>
+                ) : null}
               </p>
             </div>
             <button
               type="button"
-              aria-label={state.isLiked ? "取消点赞" : "点赞"}
+              aria-label={state.isLiked ? "取消喜欢" : "喜欢"}
               aria-pressed={state.isLiked}
               onClick={() => {
                 dispatch({ type: "toggleLike" });
                 dispatch({
                   type: "showToast",
-                  message: state.isLiked ? "已取消点赞" : "已点赞，权重已写入本地",
+                  message: state.isLiked ? "已取消喜欢" : "已加入我喜欢的音乐",
                 });
               }}
               className="shrink-0 rounded-full bg-white/10 p-2 text-white/75 transition hover:bg-white/20 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
@@ -141,34 +219,40 @@ export function FlowView() {
             </button>
           </div>
 
-          <div className="mt-6 min-h-0 md:mt-8">
+          <div className="mt-4 min-h-0 md:mt-6">
             <LyricsPanel duration={duration} />
           </div>
         </div>
       </div>
 
-      <div className="relative z-10 px-6 pb-7 md:px-12">
+      <div className="relative z-10 px-5 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] md:px-12 md:pb-7">
         <div className="flex items-center gap-3 md:gap-4">
-          <span className="w-9 shrink-0 text-[11px] tabular-nums text-white/55">
-            {formatTime(state.elapsed)}
+          <span className="w-10 shrink-0 text-[11px] tabular-nums text-white/60">
+            {formatTime(displayTime)}
           </span>
           <div
-            className="progress-wrap min-w-0 flex-1"
+            ref={progressRef}
+            className={`progress-wrap min-w-0 flex-1 ${scrubTime !== null ? "scrubbing" : ""}`}
             role="slider"
             aria-label="播放进度"
             aria-valuemin={0}
             aria-valuemax={duration}
-            aria-valuenow={Math.round(state.elapsed)}
+            aria-valuenow={Math.round(displayTime)}
             tabIndex={0}
-            onClick={handleProgressClick}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={() => setScrubTime(null)}
             onKeyDown={(event) => {
               if (event.key === "ArrowRight") {
-                audioEngine.seek(state.elapsed + 5);
-                dispatch({ type: "setElapsed", elapsed: state.elapsed + 5 });
+                const next = Math.min(duration, state.elapsed + 5);
+                audioEngine.seek(next);
+                dispatch({ type: "setElapsed", elapsed: next });
               }
               if (event.key === "ArrowLeft") {
-                audioEngine.seek(state.elapsed - 5);
-                dispatch({ type: "setElapsed", elapsed: state.elapsed - 5 });
+                const next = Math.max(0, state.elapsed - 5);
+                audioEngine.seek(next);
+                dispatch({ type: "setElapsed", elapsed: next });
               }
             }}
           >
@@ -176,23 +260,40 @@ export function FlowView() {
               <div className="progress-fill" style={{ width: `${progress}%` }} />
             </div>
           </div>
-          <span className="w-9 shrink-0 text-right text-[11px] tabular-nums text-white/55">
-            {currentTrack.duration}
+          <span className="w-10 shrink-0 text-right text-[11px] tabular-nums text-white/60">
+            {formatTime(duration)}
           </span>
           <button
             type="button"
-            className="source-badge shrink-0"
-            onClick={() => dispatch({ type: "showToast", message: "已切换音源备选节点 · 无缝续播" })}
+            title="点击重新解析音源"
+            className="source-badge hidden shrink-0 sm:inline-flex"
+            onClick={() => {
+              dispatch({ type: "retryTrack", refreshSource: true });
+              dispatch({ type: "showToast", message: "正在重新解析音源…" });
+            }}
           >
             {currentTrack.source}
           </button>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-3 sm:flex-nowrap sm:justify-between">
-          <div className="hidden w-[140px] truncate text-xs text-white/45 sm:block" title={statusLabel}>
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <div className="hidden w-[160px] truncate text-xs text-white/45 md:block" title={statusLabel}>
             {statusLabel}
           </div>
-          <div className="mx-auto flex items-center gap-6 sm:mx-0 sm:gap-7">
+          <div className="mx-auto flex items-center gap-5 md:mx-0 md:gap-6">
+            <button
+              type="button"
+              title={`播放模式：${PLAY_MODE_LABEL[state.playMode]}`}
+              aria-label={`切换播放模式，当前${PLAY_MODE_LABEL[state.playMode]}`}
+              onClick={() => {
+                dispatch({ type: "cyclePlayMode" });
+              }}
+              className={`rounded-full p-2 transition hover:bg-white/10 ${
+                state.playMode === "order" ? "text-white/45 hover:text-white" : "accent-text"
+              }`}
+            >
+              {renderPlayModeIcon()}
+            </button>
             <button
               type="button"
               aria-label="上一首"
@@ -205,7 +306,7 @@ export function FlowView() {
               type="button"
               aria-label={state.isPlaying ? "暂停" : "播放"}
               onClick={() => dispatch({ type: "togglePlay" })}
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#0b0b0f] shadow-lg transition hover:scale-105 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0b0b0f] shadow-lg transition hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
             >
               {state.isPlaying ? <PauseIcon className="h-5 w-5" /> : <PlayIcon className="ml-0.5 h-5 w-5" />}
             </button>
@@ -217,19 +318,27 @@ export function FlowView() {
             >
               <NextIcon className="h-6 w-6" />
             </button>
-          </div>
-          <div className="ml-auto flex min-w-0 items-center justify-end gap-2 sm:ml-0 sm:gap-3">
             <button
               type="button"
-              onClick={() => dispatch({ type: "toggleMode" })}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-white/10 px-3 py-1.5 text-xs text-white/85 transition hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
+              aria-label="打开声音与音效"
+              aria-expanded={state.sound.eqOpen}
+              onClick={() => dispatch({ type: "toggleEq" })}
+              className={`rounded-full p-2.5 transition hover:bg-white/10 md:hidden ${
+                state.sound.eqOpen || !state.sound.bypass ? "accent-text" : "text-white/70 hover:text-white"
+              }`}
             >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: state.isLocalFallback ? "#fa586a" : "var(--accent-dynamic)" }}
-              />
-              {state.isLocalFallback ? "本地加权" : "在线推荐"}
+              <EqualizerIcon className="h-5 w-5" />
             </button>
+            <button
+              type="button"
+              aria-label="打开播放队列"
+              onClick={() => dispatch({ type: "toggleQueue", open: true })}
+              className="rounded-full p-2.5 text-white/70 transition hover:bg-white/10 hover:text-white md:hidden"
+            >
+              <QueueIcon className="h-5 w-5" />
+            </button>
+          </div>
+          <div className="hidden items-center justify-end gap-2 md:flex">
             <button
               type="button"
               aria-label="打开声音与音效"

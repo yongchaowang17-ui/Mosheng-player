@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { formatTime, parseTime } from "../lib/color";
 import { audioEngine } from "../lib/audioEngine";
 import { usePlayer } from "../state/player";
@@ -6,8 +7,18 @@ import { VolumeControl } from "./VolumeControl";
 
 export function FloatingPlayer({ visible }: { visible: boolean }) {
   const { state, dispatch, currentTrack } = usePlayer();
+  const progressRef = useRef<HTMLDivElement>(null);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
   const duration = state.audioDuration || parseTime(currentTrack.duration);
-  const progress = duration > 0 ? (state.elapsed / duration) * 100 : 0;
+  const displayTime = scrubTime ?? state.elapsed;
+  const progress = duration > 0 ? Math.min(100, Math.max(0, (displayTime / duration) * 100)) : 0;
+
+  function calcTimeFromClientX(clientX: number): number {
+    const rect = progressRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width || duration <= 0) return 0;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return ratio * duration;
+  }
 
   return (
     <footer
@@ -15,11 +26,11 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
       aria-hidden={!visible}
       onClick={(event) => {
         const target = event.target as HTMLElement;
-        if (target.closest("button, input, [role='button']")) return;
+        if (target.closest("button, input, [role='button'], [role='slider']")) return;
         dispatch({ type: "setView", view: "flow" });
       }}
     >
-      <div className="flex min-w-0 items-center gap-3.5">
+      <div className="flex min-w-0 flex-1 items-center gap-3 md:flex-none md:w-[230px]">
         <div
           role="button"
           tabIndex={0}
@@ -31,7 +42,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
               dispatch({ type: "setView", view: "flow" });
             }
           }}
-          className="h-11 w-11 shrink-0 cursor-pointer overflow-hidden rounded border border-white/10 transition hover:border-white/30"
+          className="h-11 w-11 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-white/10 transition hover:border-white/30"
           style={{ background: currentTrack.cover }}
         >
           {currentTrack.imageUrl ? (
@@ -52,12 +63,12 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
         </div>
       </div>
 
-      <div className="flex min-w-0 max-w-lg flex-1 items-center gap-3 px-4">
+      <div className="flex shrink-0 items-center gap-2.5 md:min-w-0 md:max-w-lg md:flex-1 md:gap-3 md:px-4">
         <button
           type="button"
           aria-label="上一首"
           onClick={() => dispatch({ type: "prevTrack" })}
-          className="text-white/55 transition hover:text-white"
+          className="hidden text-white/55 transition hover:text-white sm:block"
         >
           <PreviousIcon className="h-4 w-4" />
         </button>
@@ -65,7 +76,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
           type="button"
           aria-label={state.isPlaying ? "暂停" : "播放"}
           onClick={() => dispatch({ type: "togglePlay" })}
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0b0b0f]"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0b0b0f] transition hover:scale-105"
         >
           {state.isPlaying ? <PauseIcon className="h-3.5 w-3.5" /> : <PlayIcon className="ml-0.5 h-3.5 w-3.5" />}
         </button>
@@ -73,25 +84,45 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
           type="button"
           aria-label="下一首"
           onClick={() => dispatch({ type: "nextTrack" })}
-          className="text-white/55 transition hover:text-white"
+          className="text-white/65 transition hover:text-white"
         >
           <NextIcon className="h-4 w-4" />
         </button>
         <div
-          className="ml-2 hidden min-w-0 flex-1 cursor-pointer overflow-hidden rounded-full bg-white/15 sm:block"
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-            audioEngine.seek(ratio * duration);
-            dispatch({ type: "setElapsed", elapsed: ratio * duration });
+          ref={progressRef}
+          role="slider"
+          aria-label="播放进度"
+          aria-valuemin={0}
+          aria-valuemax={duration}
+          aria-valuenow={Math.round(displayTime)}
+          tabIndex={0}
+          className="progress-wrap ml-2 hidden min-w-0 flex-1 sm:flex"
+          onPointerDown={(event) => {
+            if (duration <= 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setScrubTime(calcTimeFromClientX(event.clientX));
           }}
+          onPointerMove={(event) => {
+            if (scrubTime === null) return;
+            setScrubTime(calcTimeFromClientX(event.clientX));
+          }}
+          onPointerUp={(event) => {
+            if (scrubTime === null) return;
+            const next = calcTimeFromClientX(event.clientX);
+            setScrubTime(null);
+            audioEngine.seek(next);
+            dispatch({ type: "setElapsed", elapsed: next });
+          }}
+          onPointerCancel={() => setScrubTime(null)}
         >
-          <div className="h-1 rounded-full bg-white/85" style={{ width: `${progress}%` }} />
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${progress}%` }} />
+          </div>
         </div>
-        <span className="hidden text-xs tabular-nums text-white/45 sm:block">{formatTime(state.elapsed)}</span>
+        <span className="hidden text-xs tabular-nums text-white/45 sm:block">{formatTime(displayTime)}</span>
       </div>
 
-      <div className="flex w-[190px] items-center justify-end gap-1">
+      <div className="hidden items-center justify-end gap-1 md:flex md:w-[230px]">
         <button
           type="button"
           aria-label="打开声音与音效"
@@ -101,7 +132,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
             state.sound.eqOpen || !state.sound.bypass ? "accent-text" : "text-white/55 hover:text-white"
           }`}
         >
-          <EqualizerIcon className="h-5 w-5" />
+          <EqualizerIcon className="h-4 w-4" />
         </button>
         <VolumeControl compact />
         <button
@@ -110,7 +141,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
           onClick={() => dispatch({ type: "toggleQueue", open: true })}
           className="rounded-full p-2 text-white/55 transition hover:bg-white/10 hover:text-white"
         >
-          <QueueIcon className="h-5 w-5" />
+          <QueueIcon className="h-4 w-4" />
         </button>
       </div>
     </footer>

@@ -1,8 +1,23 @@
 import { usePlayer } from "../state/player";
 import { TRACKS } from "../data/tracks";
+import { RepeatIcon, RepeatOneIcon, ShuffleIcon } from "./Icons";
+import type { PlayMode } from "../types";
+
+const MODE_LABELS: Record<PlayMode, string> = {
+  "repeat-all": "列表循环",
+  "repeat-one": "单曲循环",
+  shuffle: "随机播放",
+  order: "顺序播放",
+};
 
 export function QueueDrawer() {
   const { state, dispatch } = usePlayer();
+
+  function renderModeIcon() {
+    if (state.playMode === "repeat-one") return <RepeatOneIcon className="h-3.5 w-3.5" />;
+    if (state.playMode === "shuffle") return <ShuffleIcon className="h-3.5 w-3.5" />;
+    return <RepeatIcon className="h-3.5 w-3.5" />;
+  }
 
   return (
     <>
@@ -21,16 +36,28 @@ export function QueueDrawer() {
       >
         <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
           <div>
-            <h3 className="text-sm font-medium text-white">播放队列</h3>
+            <h3 className="text-sm font-medium text-white">待播清单</h3>
             <p className="mt-0.5 text-[11px] text-white/40">{TRACKS.length} 首曲目</p>
           </div>
-          <button
-            type="button"
-            onClick={() => dispatch({ type: "toggleQueue", open: false })}
-            className="rounded-full px-2 py-1 text-xs text-white/55 transition hover:bg-white/10 hover:text-white"
-          >
-            关闭
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => dispatch({ type: "cyclePlayMode" })}
+              className={`inline-flex items-center gap-1 rounded-full border border-white/10 px-2.5 py-1 text-[11px] transition hover:bg-white/10 ${
+                state.playMode === "order" ? "text-white/55" : "accent-text"
+              }`}
+            >
+              {renderModeIcon()}
+              <span>{MODE_LABELS[state.playMode]}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => dispatch({ type: "toggleQueue", open: false })}
+              className="rounded-full px-2 py-1 text-xs text-white/55 transition hover:bg-white/10 hover:text-white"
+            >
+              完成
+            </button>
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto p-3">
           {TRACKS.map((track, index) => {
@@ -47,12 +74,20 @@ export function QueueDrawer() {
                   active ? "bg-white/[0.08]" : ""
                 }`}
               >
-                <span className="min-w-0">
-                  <span className={`block truncate text-sm ${active ? "font-medium accent-text" : "text-white/90"}`}>
-                    {active ? (state.isPlaying ? "♪ " : "⏸ ") : ""}
-                    {track.title}
+                <span className="flex min-w-0 items-center gap-2.5">
+                  {active ? (
+                    <span className={`eq-bars shrink-0 ${state.isPlaying ? "" : "paused"}`}>
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                  ) : null}
+                  <span className="min-w-0">
+                    <span className={`block truncate text-sm ${active ? "font-medium accent-text" : "text-white/90"}`}>
+                      {track.title}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-white/45">{track.artist}</span>
                   </span>
-                  <span className="mt-0.5 block truncate text-xs text-white/45">{track.artist}</span>
                 </span>
                 <span className="shrink-0 text-[11px] tabular-nums text-white/40">{track.duration}</span>
               </button>

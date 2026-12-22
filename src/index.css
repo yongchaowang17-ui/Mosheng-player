@@ -24,15 +24,18 @@ body,
 #root {
   width: 100%;
   height: 100%;
+  height: 100dvh;
   margin: 0;
 }
 
 body {
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-base);
   color: var(--text-primary);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
   text-rendering: optimizeLegibility;
 }
 
@@ -175,8 +178,57 @@ button.source-badge:hover {
 }
 
 .progress-wrap:hover .progress-track,
-.progress-wrap:focus-visible .progress-track {
+.progress-wrap:focus-visible .progress-track,
+.progress-wrap.scrubbing .progress-track {
   height: 7px;
+}
+
+.lyrics-scroll {
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 86%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 86%, transparent 100%);
+}
+
+.eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+
+.eq-bars span {
+  width: 2.5px;
+  border-radius: 999px;
+  background-color: var(--accent-dynamic);
+  animation: eq-bounce 900ms ease-in-out infinite;
+}
+
+.eq-bars span:nth-child(1) {
+  height: 60%;
+  animation-delay: 0ms;
+}
+
+.eq-bars span:nth-child(2) {
+  height: 100%;
+  animation-delay: 180ms;
+}
+
+.eq-bars span:nth-child(3) {
+  height: 45%;
+  animation-delay: 360ms;
+}
+
+.eq-bars.paused span {
+  animation-play-state: paused;
+  height: 40%;
+}
+
+@keyframes eq-bounce {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
 }
 
 .progress-fill {
@@ -208,19 +260,38 @@ button.source-badge:hover {
     0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
-.floating-bar {
+.mobile-tab-bar {
   position: fixed;
   right: 0;
   bottom: 0;
-  left: 56px;
+  left: 0;
+  z-index: 35;
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  justify-content: space-around;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(18, 18, 22, 0.88);
+  backdrop-filter: blur(28px) saturate(1.6);
+}
+
+.floating-bar {
+  position: fixed;
+  right: 8px;
+  bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  left: 8px;
   z-index: 30;
   display: flex;
-  height: 76px;
+  height: 62px;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
-  border-top: 1px solid var(--border-subtle);
-  background: rgba(24, 24, 30, 0.72);
+  gap: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: rgba(24, 24, 30, 0.84);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
   backdrop-filter: blur(28px) saturate(1.6);
   opacity: 0;
   transform: translateY(100%);
@@ -238,7 +309,16 @@ button.source-badge:hover {
 
 @media (min-width: 768px) {
   .floating-bar {
+    right: 0;
+    bottom: 0;
     left: 240px;
+    height: 76px;
+    padding: 0 24px;
+    border: 0;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+    background: rgba(24, 24, 30, 0.72);
+    box-shadow: none;
   }
 }
 
@@ -250,10 +330,12 @@ button.source-badge:hover {
   z-index: 45;
   display: flex;
   width: 320px;
-  max-width: 85vw;
+  max-width: 88vw;
   flex-direction: column;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   border-left: 1px solid var(--border-subtle);
-  background: rgba(26, 26, 32, 0.76);
+  background: rgba(26, 26, 32, 0.84);
   backdrop-filter: blur(32px) saturate(1.6);
   transform: translateX(100%);
   transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -272,6 +354,8 @@ button.source-badge:hover {
   display: flex;
   width: min(360px, 90vw);
   flex-direction: column;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   border-left: 1px solid var(--border-subtle);
   border-radius: 18px 0 0 18px;
   background: rgba(26, 26, 32, 0.9);
@@ -287,10 +371,10 @@ button.source-badge:hover {
 
 .global-search {
   position: absolute;
-  top: 14px;
-  right: 20px;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: 16px;
   z-index: 45;
-  width: min(340px, calc(100% - 40px));
+  width: min(360px, calc(100% - 32px));
 }
 
 .top-tabs {
@@ -309,13 +393,10 @@ button.source-badge:hover {
 }
 
 @media (min-width: 768px) {
-  .top-tabs {
-    display: flex;
-  }
-
   .global-search {
-    right: 250px;
-    width: min(420px, calc(100% - 290px));
+    top: 16px;
+    right: 28px;
+    width: min(400px, calc(100% - 56px));
   }
 }
 

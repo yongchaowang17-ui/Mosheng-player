@@ -204,6 +204,16 @@ impl EffectState {
         state
     }
 
+    fn update_sample_rate(&mut self, sample_rate: u32) {
+        if self.sample_rate == sample_rate {
+            return;
+        }
+        self.sample_rate = sample_rate.max(1);
+        let current = self.settings.clone();
+        self.reverb.configure(self.sample_rate, &current.reverb_mode);
+        self.apply(current);
+    }
+
     fn apply(&mut self, mut settings: EffectSettings) {
         settings.eq.resize(10, 0.0);
         settings.bass = settings.bass.clamp(-12.0, 12.0);
@@ -354,53 +364,139 @@ pub struct PcmOutput {
     volume: Arc<AtomicU32>,
     rate: Arc<AtomicU32>,
     effects: Arc<Mutex<EffectState>>,
+    stream_ready: AtomicBool,
+    init_lock: Mutex<()>,
 }
 
 impl PcmOutput {
     pub fn new() -> Result<Self, PlayerError> {
+        Ok(Self {
+            buffer: Arc::new(Mutex::new(PcmBuffer::new())),
+            playing: Arc::new(AtomicBool::new(false)),
+            volume: Arc::new(AtomicU32::new((0.68f32).to_bits())),
+            rate: Arc::new(AtomicU32::new((1.0f32).to_bits())),
+            effects: Arc::new(Mutex::new(EffectState::new(48_000))),
+            stream_ready: AtomicBool::new(false),
+            init_lock: Mutex::new(()),
+        })
+    }
+
+    pub fn ensure_started(&self) -> Result<(), PlayerError> {
+        if self.stream_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _guard = self
+            .init_lock
+            .lock()
+            .map_err(|_| PlayerError::Output("音频初始化锁损坏".into()))?;
+        if self.stream_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
         let host = cpal::default_host();
         let device = host
             .default_output_device()
             .ok_or_else(|| PlayerError::Output("没有可用的音频输出设备".into()))?;
-        let supported = device
-            .supported_output_configs()
-            .map_err(|error| PlayerError::Output(error.to_string()))?
-            .find(|config| config.sample_format() == cpal::SampleFormat::F32)
-            .ok_or_else(|| PlayerError::Output("音频设备不支持 f32 输出".into()))?
-            .with_max_sample_rate();
 
+        let supported = match device.default_output_config() {
+            Ok(config) => config,
+            Err(_) => device
+                .supported_output_configs()
+                .map_err(|error| PlayerError::Output(error.to_string()))?
+                .find(|config| {
+                    matches!(
+                        config.sample_format(),
+                        cpal::SampleFormat::F32
+                            | cpal::SampleFormat::I16
+                            | cpal::SampleFormat::U16
+                    )
+                })
+                .ok_or_else(|| PlayerError::Output("音频设备没有可用的输出格式".into()))?
+                .with_max_sample_rate(),
+        };
+
+        let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
-        let output_rate = config.sample_rate.0;
-        let output_channels = config.channels;
+        let output_rate = config.sample_rate.0.max(1);
+        let output_channels = config.channels.max(1);
 
-        let buffer = Arc::new(Mutex::new(PcmBuffer::new()));
-        let playing = Arc::new(AtomicBool::new(false));
-        let volume = Arc::new(AtomicU32::new((0.68f32).to_bits()));
-        let rate = Arc::new(AtomicU32::new((1.0f32).to_bits()));
-        let effects = Arc::new(Mutex::new(EffectState::new(output_rate)));
+        if let Ok(mut effects) = self.effects.lock() {
+            effects.update_sample_rate(output_rate);
+        }
 
         let callback_state = OutputCallbackState {
-            buffer: Arc::clone(&buffer),
-            playing: Arc::clone(&playing),
-            volume: Arc::clone(&volume),
-            rate: Arc::clone(&rate),
-            effects: Arc::clone(&effects),
+            buffer: Arc::clone(&self.buffer),
+            playing: Arc::clone(&self.playing),
+            volume: Arc::clone(&self.volume),
+            rate: Arc::clone(&self.rate),
+            effects: Arc::clone(&self.effects),
             output_rate,
             output_channels,
         };
 
-        let stream = device
-            .build_output_stream(
-                &config,
-                move |data: &mut [f32], _| {
-                    write_output(data, &callback_state);
-                },
-                |error| {
-                    tracing::error!(%error, "cpal output stream error");
-                },
-                None,
-            )
-            .map_err(|error| PlayerError::Output(error.to_string()))?;
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| {
+                        write_output(data, &callback_state);
+                    },
+                    |error| {
+                        tracing::error!(%error, "cpal output stream error");
+                    },
+                    None,
+                )
+                .map_err(|error| PlayerError::Output(error.to_string()))?,
+            cpal::SampleFormat::I16 => {
+                let mut scratch = Vec::new();
+                device
+                    .build_output_stream(
+                        &config,
+                        move |data: &mut [i16], _| {
+                            if scratch.len() != data.len() {
+                                scratch.resize(data.len(), 0.0);
+                            }
+                            write_output(&mut scratch, &callback_state);
+                            for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
+                                *dst = (src.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+                            }
+                        },
+                        |error| {
+                            tracing::error!(%error, "cpal output stream error");
+                        },
+                        None,
+                    )
+                    .map_err(|error| PlayerError::Output(error.to_string()))?
+            }
+            cpal::SampleFormat::U16 => {
+                let mut scratch = Vec::new();
+                device
+                    .build_output_stream(
+                        &config,
+                        move |data: &mut [u16], _| {
+                            if scratch.len() != data.len() {
+                                scratch.resize(data.len(), 0.0);
+                            }
+                            write_output(&mut scratch, &callback_state);
+                            for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
+                                *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * f32::from(u16::MAX))
+                                    as u16;
+                            }
+                        },
+                        |error| {
+                            tracing::error!(%error, "cpal output stream error");
+                        },
+                        None,
+                    )
+                    .map_err(|error| PlayerError::Output(error.to_string()))?
+            }
+            other => {
+                return Err(PlayerError::Output(format!(
+                    "不支持的音频采样格式: {:?}",
+                    other
+                )));
+            }
+        };
 
         stream
             .play()
@@ -409,14 +505,8 @@ impl PcmOutput {
         // Send/Sync on every platform. The callback state is shared through
         // Arc, so keep the stream alive for the application lifetime.
         std::mem::forget(stream);
-
-        Ok(Self {
-            buffer,
-            playing,
-            volume,
-            rate,
-            effects,
-        })
+        self.stream_ready.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn reset(&self, samples: Vec<f32>, channels: usize, source_rate: u32) {

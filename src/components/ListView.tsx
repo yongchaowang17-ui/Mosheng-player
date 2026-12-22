@@ -6,7 +6,7 @@ export function ListView() {
   const { state, dispatch, visibleTracks, currentTrack } = usePlayer();
 
   return (
-    <section className="h-full overflow-y-auto px-6 pb-28 pt-20 md:px-12">
+    <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+68px)] md:px-12 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-5xl">
         <div className="flex flex-col gap-1">
           <span className="text-xs uppercase tracking-[0.18em] text-white/35">Library</span>

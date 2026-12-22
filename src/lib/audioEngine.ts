@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isTauriRuntime, request as httpRequest } from "./http";
+import { isPageResource, isTauriRuntime, request as httpRequest } from "./http";
 import { getReverbMode, type ReverbMode } from "./soundEffects";
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -545,8 +545,9 @@ class TauriAudioEngine {
     this.status = "loading";
     this.emit({ type: "source", url: absoluteUrl });
     this.emit({ type: "status", status: "loading" });
-    if (absoluteUrl.startsWith("blob:")) {
+    if (absoluteUrl.startsWith("blob:") || isPageResource(absoluteUrl)) {
       const response = await fetch(absoluteUrl);
+      if (!response.ok) throw new Error(`本地音频资源读取失败: ${response.status}`);
       const data = Array.from(new Uint8Array(await response.arrayBuffer()));
       await invoke("player_load_bytes", { data });
       return;

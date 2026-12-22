@@ -4,7 +4,7 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-function isPageResource(input: RequestInfo | URL): boolean {
+export function isPageResource(input: RequestInfo | URL): boolean {
   if (typeof window === "undefined") return false;
   const value =
     typeof input === "string"

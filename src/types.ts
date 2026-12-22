@@ -1,5 +1,6 @@
 export type View = "home" | "flow" | "detail" | "artist" | "list" | "library" | "platforms" | "settings";
 export type SourcePlatform = "local" | "kw" | "kg" | "tx" | "wy" | "mg";
+export type PlayMode = "order" | "repeat-all" | "repeat-one" | "shuffle";
 
 export type RawHsl = {
   h: number;
@@ -87,9 +88,11 @@ export type PlaybackStatus =
 
 export type PlayerState = {
   view: View;
+  previousView: View;
   currentIndex: number;
   isPlaying: boolean;
   isLiked: boolean;
+  playMode: PlayMode;
   isLocalFallback: boolean;
   query: string;
   queueOpen: boolean;
@@ -98,6 +101,7 @@ export type PlayerState = {
   playbackStatus: PlaybackStatus;
   playbackError: string | null;
   reloadNonce: number;
+  forceRefresh: boolean;
   sourceUrl: string | null;
   activePlatform: SourcePlatform;
   selectedArtist: string | null;
@@ -112,9 +116,10 @@ export type PlayerState = {
 export type PlayerAction =
   | { type: "setView"; view: View }
   | { type: "selectTrack"; index: number; autoPlay?: boolean }
-  | { type: "nextTrack"; autoPlay?: boolean }
+  | { type: "nextTrack"; autoPlay?: boolean; fromEnded?: boolean }
   | { type: "prevTrack"; autoPlay?: boolean }
-  | { type: "retryTrack" }
+  | { type: "cyclePlayMode" }
+  | { type: "retryTrack"; refreshSource?: boolean }
   | { type: "togglePlay" }
   | { type: "toggleLike" }
   | { type: "toggleMode" }

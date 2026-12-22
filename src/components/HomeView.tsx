@@ -1,21 +1,44 @@
+import { useMemo } from "react";
+import { TRACKS } from "../data/tracks";
 import { usePlayer } from "../state/player";
 
 const categories = [
-  { title: "国语流行", subtitle: "熟悉的旋律", color: "from-rose-500/90 to-rose-900/80" },
-  { title: "K-Pop", subtitle: "节奏与舞台", color: "from-fuchsia-500/90 to-indigo-900/80" },
-  { title: "国际流行", subtitle: "全球热门", color: "from-sky-500/90 to-blue-900/80" },
-  { title: "粤语流行", subtitle: "港乐经典", color: "from-violet-500/90 to-purple-900/80" },
-  { title: "摇滚", subtitle: "吉他与现场", color: "from-orange-500/90 to-red-950/80" },
-  { title: "电子", subtitle: "合成器脉冲", color: "from-cyan-500/90 to-teal-950/80" },
-  { title: "民谣", subtitle: "木吉他与人声", color: "from-lime-500/90 to-emerald-950/80" },
-  { title: "深夜模式", subtitle: "低亮度听感", color: "from-slate-500/90 to-slate-950/80" },
+  { title: "国语流行", query: "国语流行", subtitle: "熟悉的旋律", color: "from-rose-500/90 to-rose-900/80" },
+  { title: "K-Pop", query: "KPOP", subtitle: "节奏与舞台", color: "from-fuchsia-500/90 to-indigo-900/80" },
+  { title: "国际流行", query: "欧美流行", subtitle: "全球热门", color: "from-sky-500/90 to-blue-900/80" },
+  { title: "粤语流行", query: "粤语经典", subtitle: "港乐经典", color: "from-violet-500/90 to-purple-900/80" },
+  { title: "摇滚", query: "摇滚", subtitle: "吉他与现场", color: "from-orange-500/90 to-red-950/80" },
+  { title: "电子", query: "电子音乐", subtitle: "合成器脉冲", color: "from-cyan-500/90 to-teal-950/80" },
+  { title: "民谣", query: "民谣", subtitle: "木吉他与人声", color: "from-lime-500/90 to-emerald-950/80" },
+  { title: "深夜模式", query: "轻音乐 助眠", subtitle: "低亮度听感", color: "from-slate-500/90 to-slate-950/80" },
 ];
 
 export function HomeView() {
   const { state, dispatch, currentTrack } = usePlayer();
 
+  const recentTracks = useMemo(() => {
+    const byId = new Map(TRACKS.map((track, index) => [track.id, { track, index }]));
+    const items: Array<{ track: (typeof TRACKS)[number]; index: number }> = [];
+    for (const id of state.playHistory) {
+      const found = byId.get(id);
+      if (found) items.push(found);
+    }
+    if (!items.length) {
+      TRACKS.slice(0, 8).forEach((track, index) => items.push({ track, index }));
+    }
+    return items.slice(0, 12);
+  }, [state.playHistory]);
+
+  function openCategory(searchText: string) {
+    if (state.activePlatform === "local") {
+      dispatch({ type: "setActivePlatform", platform: "kw" });
+    }
+    dispatch({ type: "setQuery", query: searchText });
+    dispatch({ type: "setView", view: "library" });
+  }
+
   return (
-    <section className="h-full overflow-y-auto px-6 pb-28 pt-20 md:px-10">
+    <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+68px)] md:px-10 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-6xl">
         <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-blue-600 via-indigo-500 to-violet-600 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.28)] md:p-8">
           <div className="relative z-10 max-w-xl">
@@ -38,7 +61,7 @@ export function HomeView() {
 
         <div className="mt-8 flex items-end justify-between gap-4">
           <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-white/35">Continue</div>
+            <div className="text-xs uppercase tracking-[0.16em] text-white/35">Recently Played</div>
             <h2 className="mt-1 text-xl font-semibold text-white">最近播放</h2>
           </div>
           <button
@@ -50,48 +73,52 @@ export function HomeView() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => dispatch({ type: "setView", view: "flow" })}
-          className="mt-4 flex w-full items-center gap-4 rounded-xl border border-white/10 bg-white/[0.055] p-4 text-left backdrop-blur-xl transition hover:bg-white/[0.09]"
-        >
-          <span
-            role="button"
-            tabIndex={0}
-            aria-label="打开正在播放"
-            onClick={(event) => {
-              event.stopPropagation();
-              dispatch({ type: "setView", view: "flow" });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                event.stopPropagation();
-                dispatch({ type: "setView", view: "flow" });
-              }
-            }}
-            className="h-16 w-16 shrink-0 cursor-pointer rounded-lg border border-white/10 shadow-lg transition hover:scale-105"
-            style={{ background: currentTrack.cover }}
-          >
-            {currentTrack.imageUrl ? (
-              <img
-                src={currentTrack.imageUrl}
-                alt=""
-                className="h-full w-full rounded-lg object-cover"
-                onError={(event) => {
-                  event.currentTarget.style.display = "none";
+        <div className="mt-4 flex gap-3.5 overflow-x-auto pb-2">
+          {recentTracks.map(({ track, index }) => {
+            const isCurrent = track.id === currentTrack.id;
+            return (
+              <button
+                key={track.id}
+                type="button"
+                onClick={() => {
+                  dispatch({ type: "selectTrack", index, autoPlay: true });
+                  dispatch({ type: "setView", view: "flow" });
                 }}
-              />
-            ) : null}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-white">{currentTrack.title}</span>
-            <span className="mt-1 block truncate text-xs text-white/45">{currentTrack.artist} · {currentTrack.album}</span>
-          </span>
-          <span className="hidden shrink-0 rounded-full border border-white/10 bg-white/10 px-3 py-1.5 text-xs text-white/70 sm:block">
-            继续播放
-          </span>
-        </button>
+                className="group w-[142px] shrink-0 text-left sm:w-[162px]"
+              >
+                <div
+                  className="relative aspect-square w-full overflow-hidden rounded-xl border border-white/10 shadow-lg transition duration-300 group-hover:scale-[1.02] group-hover:border-white/25"
+                  style={{ background: track.cover }}
+                >
+                  {track.imageUrl ? (
+                    <img
+                      key={track.imageUrl}
+                      src={track.imageUrl}
+                      alt={track.title}
+                      className="h-full w-full object-cover"
+                      onError={(event) => {
+                        event.currentTarget.style.display = "none";
+                      }}
+                    />
+                  ) : null}
+                  {isCurrent ? (
+                    <span className="absolute bottom-2 right-2 rounded-full bg-black/60 px-2 py-1 backdrop-blur-md">
+                      <span className={`eq-bars ${state.isPlaying ? "" : "paused"}`}>
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+                <div className={`mt-2 truncate text-xs font-medium ${isCurrent ? "accent-text" : "text-white/90"}`}>
+                  {track.title}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-white/45">{track.artist}</div>
+              </button>
+            );
+          })}
+        </div>
 
         {state.query ? (
           <>
@@ -130,7 +157,7 @@ export function HomeView() {
             <div className="text-xs uppercase tracking-[0.16em] text-white/35">Browse</div>
             <h2 className="mt-1 text-xl font-semibold text-white">类别浏览</h2>
           </div>
-          <span className="text-xs text-white/35">按听感探索</span>
+          <span className="text-xs text-white/35">点击直接探索</span>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -138,7 +165,7 @@ export function HomeView() {
             <button
               key={category.title}
               type="button"
-              onClick={() => dispatch({ type: "setView", view: "library" })}
+              onClick={() => openCategory(category.query)}
               className={`group relative aspect-[1.35] overflow-hidden rounded-xl border border-white/10 bg-gradient-to-br ${category.color} p-4 text-left shadow-lg transition hover:-translate-y-0.5 hover:shadow-xl`}
             >
               <span className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-white/15 blur-xl transition group-hover:scale-110" />

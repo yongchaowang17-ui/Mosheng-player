@@ -117,6 +117,12 @@ export function GlobalSearch() {
       return;
     }
     if (event.key === "Enter") {
+      if (showResults && results[activeIndex] && !event.shiftKey) {
+        event.preventDefault();
+        selectTrack(results[activeIndex]);
+        event.currentTarget.blur();
+        return;
+      }
       if (state.query.trim()) {
         if (state.activePlatform === "local") {
           dispatch({ type: "setActivePlatform", platform: "kw" });
@@ -218,6 +224,7 @@ export function GlobalSearch() {
                   >
                     {track.imageUrl ? (
                       <img
+                        key={track.imageUrl}
                         src={track.imageUrl}
                         alt=""
                         className="h-full w-full object-cover"

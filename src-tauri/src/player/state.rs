@@ -178,6 +178,7 @@ impl AudioPlayer for NativeAudioPlayer {
             self.set_status(PlayerStatus::Loading, None);
             return Ok(());
         }
+        self.shared.output.ensure_started()?;
         if let Ok(mut inner) = self.shared.inner.lock() {
             inner.desired_playing = true;
         }
@@ -317,6 +318,7 @@ async fn run_load(
         .map(|inner| inner.desired_playing)
         .unwrap_or(false);
     if desired {
+        shared.output.ensure_started()?;
         shared.output.play();
         send_status(&shared, PlayerStatus::Playing, None);
     } else {
@@ -367,6 +369,7 @@ async fn load_hls_audio(
                 .map(|inner| inner.desired_playing)
                 .unwrap_or(false);
             if desired {
+                shared.output.ensure_started()?;
                 shared.output.play();
                 send_status(&shared, PlayerStatus::Playing, None);
             }

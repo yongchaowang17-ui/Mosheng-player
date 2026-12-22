@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { audioEngine } from "../../../lib/audioEngine";
 import { LyricResolver, type ParsedLyrics } from "../../../lib/lyrics";
 import { LyricClock } from "../../../lib/lyricClock";
 import { usePlayer } from "../../../state/player";
@@ -9,11 +10,13 @@ type Props = {
 };
 
 export function LyricsPanel({ large = false }: Props) {
-  const { state, currentTrack } = usePlayer();
+  const { state, dispatch, currentTrack } = usePlayer();
   const [parsed, setParsed] = useState<ParsedLyrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const activeLineRef = useRef<HTMLParagraphElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const activeLineRef = useRef<HTMLButtonElement>(null);
+  const userScrollingUntilRef = useRef(0);
   const resolver = useMemo(() => new LyricResolver(), []);
   const clock = useMemo(() => new LyricClock(), []);
 
@@ -21,6 +24,7 @@ export function LyricsPanel({ large = false }: Props) {
     let cancelled = false;
     const controller = new AbortController();
     setParsed(null);
+    setActiveIndex(-1);
     setLoading(Boolean(currentTrack.sourceId && currentTrack.musicInfo));
     void resolver
       .resolve(currentTrack, controller.signal)
@@ -69,52 +73,73 @@ export function LyricsPanel({ large = false }: Props) {
   }, [clock, parsed, state.elapsed, state.playbackStatus]);
 
   useEffect(() => {
-    if (activeIndex >= 0) {
-      activeLineRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
+    if (activeIndex < 0) return;
+    if (Date.now() < userScrollingUntilRef.current) return;
+    activeLineRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [activeIndex]);
 
-  if (!lyricLines.length) {
-    return <p className="text-sm text-white/45">在线曲目详情将在这里展示歌词与专辑信息。</p>;
+  function handleUserScroll() {
+    userScrollingUntilRef.current = Date.now() + 2600;
   }
 
-  const start = Math.max(0, activeIndex - 1);
-  const visibleLines = lyricLines.length > 8
-    ? lyricLines.slice(start, start + 6)
-    : lyricLines;
+  function seekToLine(timeMs: number) {
+    if (timeMs < 0) return;
+    const seconds = timeMs / 1000;
+    userScrollingUntilRef.current = 0;
+    audioEngine.seek(seconds);
+    dispatch({ type: "setElapsed", elapsed: seconds });
+    if (!state.isPlaying) {
+      dispatch({ type: "togglePlay" });
+    }
+  }
+
+  if (loading && !lyricLines.length) {
+    return <p className="text-sm text-white/45">正在加载在线歌词…</p>;
+  }
+
+  if (!lyricLines.length) {
+    return <p className="text-sm text-white/45">暂无歌词</p>;
+  }
 
   return (
     <div
-      className={`${large ? "max-h-[55vh] space-y-3" : "max-h-[30vh] space-y-3 md:space-y-4"} overflow-y-auto pr-2`}
+      ref={containerRef}
+      onWheel={handleUserScroll}
+      onTouchStart={handleUserScroll}
+      className={`lyrics-scroll ${
+        large ? "max-h-[56vh] space-y-2.5" : "max-h-[38vh] space-y-2.5 md:max-h-[44vh] md:space-y-3"
+      } overflow-y-auto py-8 pr-2`}
       aria-busy={loading}
     >
-      {loading ? (
-        <p className="text-[11px] text-white/35">正在加载在线歌词…</p>
-      ) : null}
-      {visibleLines.map((line, visibleIndex) => {
-        const lineIndex = start + visibleIndex;
+      {lyricLines.map((line, lineIndex) => {
         const active = lineIndex === activeIndex;
+        const seekable = line.time >= 0;
         return (
-          <p
+          <button
             key={`${line.time}-${line.text}-${lineIndex}`}
             ref={active ? activeLineRef : undefined}
-            className={`leading-snug transition-all duration-300 ${
+            type="button"
+            disabled={!seekable}
+            onClick={() => seekToLine(line.time)}
+            className={`block w-full rounded-xl px-2 py-1 text-left leading-snug transition-all duration-300 ${
+              seekable ? "cursor-pointer hover:bg-white/[0.06] hover:text-white/85" : "cursor-default"
+            } ${
               large
                 ? `text-lg leading-8 ${active ? "font-semibold text-white" : "text-white/45"}`
                 : active
-                  ? "text-[26px] font-bold text-white md:text-[30px]"
+                  ? "text-[24px] font-bold text-white md:text-[28px]"
                   : lineIndex < activeIndex
-                    ? "text-[22px] font-semibold text-white/30 md:text-[25px]"
-                    : "text-[22px] font-semibold text-white/20 md:text-[25px]"
+                    ? "text-[19px] font-semibold text-white/35 md:text-[22px]"
+                    : "text-[19px] font-semibold text-white/25 md:text-[22px]"
             }`}
           >
-            {line.text}
+            <span>{line.text}</span>
             {line.extended.length ? (
               <span className="mt-1 block text-sm font-normal text-white/45">
                 {line.extended.join(" / ")}
               </span>
             ) : null}
-          </p>
+          </button>
         );
       })}
     </div>

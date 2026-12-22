@@ -20,7 +20,7 @@ import {
   SourceKernel,
 } from "../lib/sourceResolver";
 import { parseTime } from "../lib/color";
-import type { PlayerAction, PlayerState, SoundState, SourceConfig, Track, View } from "../types";
+import type { PlayMode, PlayerAction, PlayerState, SoundState, SourceConfig, Track, View } from "../types";
 
 const DEFAULT_SOUND: SoundState = {
   volume: 0.68,
@@ -131,14 +131,29 @@ function loadLibrary() {
   }
 }
 
+const PLAY_MODE_ORDER: PlayMode[] = ["repeat-all", "repeat-one", "shuffle", "order"];
+
+function loadPlayMode(): PlayMode {
+  if (typeof window === "undefined") return "repeat-all";
+  try {
+    const raw = window.localStorage.getItem("mosheng.play-mode.v1");
+    if (raw && PLAY_MODE_ORDER.includes(raw as PlayMode)) return raw as PlayMode;
+  } catch {
+    // ignore
+  }
+  return "repeat-all";
+}
+
 const initialLibrary = loadLibrary();
 const initialTrack = TRACKS[0];
 
 const initialState: PlayerState = {
   view: "home",
+  previousView: "home",
   currentIndex: 0,
   isPlaying: false,
   isLiked: initialTrack ? initialLibrary.favorites.includes(initialTrack.id) : false,
+  playMode: loadPlayMode(),
   isLocalFallback: false,
   query: "",
   queueOpen: false,
@@ -147,6 +162,7 @@ const initialState: PlayerState = {
   playbackStatus: "idle",
   playbackError: null,
   reloadNonce: 0,
+  forceRefresh: false,
   sourceUrl: null,
   activePlatform: "kw",
   selectedArtist: null,
@@ -167,7 +183,12 @@ function trackAt(index: number): Track {
 function reducer(state: PlayerState, action: PlayerAction): PlayerState {
   switch (action.type) {
     case "setView":
-      return { ...state, view: action.view };
+      if (action.view === state.view) return state;
+      return {
+        ...state,
+        previousView: state.view !== "flow" && state.view !== "detail" ? state.view : state.previousView,
+        view: action.view,
+      };
     case "selectTrack": {
       const index = clampIndex(action.index);
       const track = trackAt(index);
@@ -178,32 +199,71 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         audioDuration: 0,
         playbackStatus: "loading",
         playbackError: null,
+        forceRefresh: false,
         sourceUrl: null,
         isPlaying: action.autoPlay ?? true,
         isLiked: state.favorites.includes(track.id),
         playHistory: [track.id, ...state.playHistory.filter((id) => id !== track.id)].slice(0, 50),
       };
     }
-    case "nextTrack":
+    case "nextTrack": {
+      if (action.fromEnded && state.playMode === "repeat-one") {
+        return {
+          ...state,
+          elapsed: 0,
+          playbackStatus: "loading",
+          playbackError: null,
+          isPlaying: true,
+          reloadNonce: state.reloadNonce + 1,
+          forceRefresh: false,
+        };
+      }
+      if (action.fromEnded && state.playMode === "order" && state.currentIndex >= TRACKS.length - 1) {
+        return {
+          ...state,
+          isPlaying: false,
+          playbackStatus: "ended",
+        };
+      }
+      let nextIndex = (state.currentIndex + 1) % TRACKS.length;
+      if (state.playMode === "shuffle" && TRACKS.length > 1) {
+        do {
+          nextIndex = Math.floor(Math.random() * TRACKS.length);
+        } while (nextIndex === state.currentIndex);
+      }
       return reducer(state, {
         type: "selectTrack",
-        index: (state.currentIndex + 1) % TRACKS.length,
+        index: nextIndex,
         autoPlay: action.autoPlay ?? state.isPlaying,
       });
-    case "prevTrack":
+    }
+    case "prevTrack": {
+      let prevIndex = (state.currentIndex - 1 + TRACKS.length) % TRACKS.length;
+      if (state.playMode === "shuffle" && TRACKS.length > 1) {
+        do {
+          prevIndex = Math.floor(Math.random() * TRACKS.length);
+        } while (prevIndex === state.currentIndex);
+      }
       return reducer(state, {
         type: "selectTrack",
-        index: (state.currentIndex - 1 + TRACKS.length) % TRACKS.length,
+        index: prevIndex,
         autoPlay: action.autoPlay ?? state.isPlaying,
       });
+    }
+    case "cyclePlayMode": {
+      const currentIdx = PLAY_MODE_ORDER.indexOf(state.playMode);
+      const nextMode = PLAY_MODE_ORDER[(currentIdx + 1) % PLAY_MODE_ORDER.length];
+      return { ...state, playMode: nextMode };
+    }
     case "retryTrack":
       return {
         ...state,
         elapsed: 0,
-        playbackStatus: "loading",
+        playbackStatus: action.refreshSource ? "sourceRefreshing" : "loading",
         playbackError: null,
         isPlaying: true,
         reloadNonce: state.reloadNonce + 1,
+        forceRefresh: Boolean(action.refreshSource),
       };
     case "togglePlay":
       if (state.playbackStatus === "error") {
@@ -508,7 +568,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       } else if (event.type === "source") {
         dispatch({ type: "setSourceUrl", url: event.url });
       } else if (event.type === "ended") {
-        dispatch({ type: "nextTrack", autoPlay: true });
+        dispatch({ type: "nextTrack", autoPlay: true, fromEnded: true });
       }
     });
   }, []);
@@ -520,15 +580,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     void audioEngine.setPlaying(state.isPlaying);
   }, [currentTrackKey, state.isPlaying]);
 
+  const forceRefreshRef = useRef(state.forceRefresh);
+  forceRefreshRef.current = state.forceRefresh;
+
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
     loadedTrackKeyRef.current = null;
     audioEngine.pause();
-    dispatch({ type: "setPlaybackStatus", status: "loading" });
+    dispatch({
+      type: "setPlaybackStatus",
+      status: forceRefreshRef.current ? "sourceRefreshing" : "loading",
+    });
 
     void sourceResolverRef.current
-      .resolve(currentTrack, {}, controller.signal)
+      .resolve(currentTrack, { isRefresh: forceRefreshRef.current }, controller.signal)
       .then(async (source) => {
         if (cancelled) return;
         await audioEngine.load(source.url, source.crossOrigin);
@@ -576,6 +642,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     try {
       window.localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify(state.sound));
       window.localStorage.setItem(SOURCE_STORAGE_KEY, JSON.stringify(state.sources));
+      window.localStorage.setItem("mosheng.play-mode.v1", state.playMode);
       window.localStorage.setItem(
         "mosheng.library.v1",
         JSON.stringify({
@@ -587,7 +654,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     } catch {
       // Storage can be unavailable in private or restricted webviews.
     }
-  }, [state.sound, state.sources, state.playHistory, state.favorites, state.customLists]);
+  }, [state.sound, state.sources, state.playHistory, state.favorites, state.customLists, state.playMode]);
 
   const value = useMemo(() => {
     const query = state.query.trim().toLowerCase();
