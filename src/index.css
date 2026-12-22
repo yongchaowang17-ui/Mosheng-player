@@ -730,6 +730,27 @@ input[type="range"]:focus-visible {
   background: rgba(255, 255, 255, 0.28);
 }
 
+html[data-ambient="off"] .ambient-layer {
+  opacity: 0 !important;
+}
+
+html[data-ambient="off"] body {
+  background: var(--bg-base);
+}
+
+html[data-reduced-motion="on"] *,
+html[data-reduced-motion="on"] *::before,
+html[data-reduced-motion="on"] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+.lyrics-scroll {
+  zoom: var(--lyric-scale, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

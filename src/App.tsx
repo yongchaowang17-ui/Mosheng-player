@@ -6,6 +6,7 @@ import { ArtistView, ListView, OnlineLibraryView, PlatformSwitcherView } from ".
 import { SettingsView } from "./features/settings";
 import { Sidebar } from "./components/Sidebar";
 import { Toast } from "./components/Toast";
+import { applyAppearanceToDocument, loadAppearance, type AppearanceSettings } from "./lib/appearance";
 import { audioEngine } from "./lib/audioEngine";
 import { clampTrackColor, parseTime } from "./lib/color";
 import { PlayerProvider, usePlayer } from "./state/player";
@@ -31,10 +32,14 @@ function MoshengApp() {
   const showSearch = ["home", "library", "artist", "list"].includes(state.view);
 
   useEffect(() => {
-    document.documentElement.style.setProperty(
-      "--accent-dynamic",
-      clampTrackColor(currentTrack.rawHsl),
-    );
+    const trackAccent = clampTrackColor(currentTrack.rawHsl);
+    applyAppearanceToDocument(loadAppearance(), trackAccent);
+    const onAppearanceChange = (event: Event) => {
+      const detail = (event as CustomEvent<AppearanceSettings>).detail;
+      applyAppearanceToDocument(detail ?? loadAppearance(), trackAccent);
+    };
+    window.addEventListener("mosheng:appearance-change", onAppearanceChange);
+    return () => window.removeEventListener("mosheng:appearance-change", onAppearanceChange);
   }, [currentTrack.rawHsl]);
 
   useEffect(() => {

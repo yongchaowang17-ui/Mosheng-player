@@ -1,5 +1,6 @@
 import { Panel } from "../../../components/common/Panel";
 import { SectionHeader } from "../../../components/common/SectionHeader";
+import { AppearancePanel } from "./AppearancePanel";
 import { AboutPanel } from "./AboutPanel";
 import { CachePanel } from "./CachePanel";
 import { SourceManager } from "./SourceManager";
@@ -29,6 +30,7 @@ export function SettingsView() {
           description="所有音源均以本地脚本插件运行。无账号体系、无云端同步。"
         />
         <SourceManager />
+        <AppearancePanel />
         <CachePanel />
         <Panel className="mt-5 hidden p-5 md:block" label="键盘快捷键">
           <div className="flex items-end justify-between gap-2">

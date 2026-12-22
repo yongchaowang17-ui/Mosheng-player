@@ -6,6 +6,7 @@ import type { View } from "../types";
 const discoverItems: Array<{ view: View; label: string; icon: typeof FlowIcon }> = [
   { view: "home", label: "主页", icon: HomeIcon },
   { view: "library", label: "在线曲库", icon: LibraryIcon },
+  { view: "platforms", label: "音源平台", icon: LibraryIcon },
 ];
 
 const libraryItems: Array<{ view: View; label: string; icon: typeof FlowIcon }> = [
@@ -25,7 +26,7 @@ export function Sidebar() {
   const { state, dispatch } = usePlayer();
 
   function renderNavButton({ view, label, icon: Icon }: { view: View; label: string; icon: typeof FlowIcon }) {
-    const active = state.view === view || (view === "library" && state.view === "platforms");
+    const active = state.view === view;
     return (
       <button
         key={view}
