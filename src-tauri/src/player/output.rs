@@ -254,7 +254,7 @@ impl EffectState {
 
         if stereo {
             let mid = (processed_left + processed_right) * 0.5;
-            let side = (processed_left - processed_right) * 0.5 * (self.settings.width / 100.0);
+            let side = (processed_left - processed_right) * 0.5 * (1.0 + self.settings.width / 100.0);
             processed_left = mid + side;
             processed_right = mid - side;
         }

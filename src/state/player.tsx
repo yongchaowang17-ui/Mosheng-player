@@ -563,6 +563,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return audioEngine.subscribe((event) => {
       if (event.type === "status") {
         dispatch({ type: "setPlaybackStatus", status: event.status, error: event.error ?? null });
+        if (event.status === "error" && event.error) {
+          dispatch({ type: "showToast", message: event.error });
+        }
       } else if (event.type === "time") {
         dispatch({ type: "setPlaybackTime", currentTime: event.currentTime, duration: event.duration });
       } else if (event.type === "source") {
@@ -611,6 +614,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (!cancelled) {
           const message = error instanceof Error ? error.message : "音源解析失败";
           dispatch({ type: "setPlaybackStatus", status: "error", error: message });
+          dispatch({ type: "showToast", message });
         }
       });
     return () => {

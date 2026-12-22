@@ -548,8 +548,8 @@ class TauriAudioEngine {
     if (absoluteUrl.startsWith("blob:") || isPageResource(absoluteUrl)) {
       const response = await fetch(absoluteUrl);
       if (!response.ok) throw new Error(`本地音频资源读取失败: ${response.status}`);
-      const data = Array.from(new Uint8Array(await response.arrayBuffer()));
-      await invoke("player_load_bytes", { data });
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      await invoke("player_load_bytes", bytes);
       return;
     }
     await invoke("player_load", {
@@ -558,7 +558,14 @@ class TauriAudioEngine {
   }
 
   async play(): Promise<void> {
-    await invoke("player_play");
+    try {
+      await invoke("player_play");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.status = "error";
+      this.emit({ type: "status", status: "error", error: message });
+      throw error;
+    }
   }
 
   pause(): void {
@@ -610,10 +617,10 @@ class TauriAudioEngine {
   }
 
   async loadFile(file: File): Promise<void> {
-    const data = Array.from(new Uint8Array(await file.arrayBuffer()));
+    const bytes = new Uint8Array(await file.arrayBuffer());
     this.status = "loading";
     this.emit({ type: "status", status: "loading" });
-    await invoke("player_load_bytes", { data });
+    await invoke("player_load_bytes", bytes);
   }
 }
 

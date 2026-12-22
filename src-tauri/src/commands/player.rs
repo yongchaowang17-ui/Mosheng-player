@@ -19,8 +19,20 @@ pub fn player_load(
 #[tauri::command]
 pub fn player_load_bytes(
     player: State<'_, Arc<dyn AudioPlayer>>,
-    data: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(value) => value
+            .get("data")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_u64().map(|n| n as u8))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
     player.load(AudioSource::Bytes { data }).map_err(map_error)
 }
 
