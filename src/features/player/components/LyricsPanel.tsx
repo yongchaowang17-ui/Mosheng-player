@@ -9,7 +9,7 @@ type Props = {
   large?: boolean;
 };
 
-export function LyricsPanel({ large = false }: Props) {
+export function LyricsPanel({ duration, large = false }: Props) {
   const { state, dispatch, currentTrack } = usePlayer();
   const [parsed, setParsed] = useState<ParsedLyrics | null>(null);
   const [loading, setLoading] = useState(false);
@@ -45,21 +45,23 @@ export function LyricsPanel({ large = false }: Props) {
 
   const lyricLines = useMemo(() => {
     if (parsed?.lines.length) return parsed.lines;
-    return currentTrack.lyrics.map((text) => ({
-      time: -1,
+    const total = currentTrack.lyrics.length;
+    const safeDuration = duration > 0 ? duration : total * 20;
+    return currentTrack.lyrics.map((text, index) => ({
+      time: total > 0 ? Math.round((index / total) * safeDuration * 1000) : -1,
       text,
       extended: [],
     }));
-  }, [parsed, currentTrack.lyrics]);
+  }, [parsed, currentTrack.lyrics, duration]);
 
   useEffect(() => {
-    if (parsed?.lines.length) {
-      clock.setLyric(parsed.lines);
-      clock.setOffset(parsed.offset);
+    if (lyricLines.length) {
+      clock.setLyric(lyricLines);
+      clock.setOffset(parsed?.offset ?? 0);
     } else {
       clock.setLyric([]);
     }
-  }, [clock, parsed]);
+  }, [clock, lyricLines, parsed?.offset]);
 
   useEffect(() => {
     const unsubscribe = clock.subscribe(setActiveIndex);

@@ -614,7 +614,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "AbortError") return;
         if (!cancelled) {
-          const message = error instanceof Error ? error.message : "音源解析失败";
+          const message =
+            error instanceof Error
+              ? error.message
+              : typeof error === "string" && error.trim()
+                ? error
+                : "音源解析失败";
           dispatch({ type: "setPlaybackStatus", status: "error", error: message });
           dispatch({ type: "showToast", message });
         }

@@ -271,7 +271,7 @@ class BrowserAudioEngine {
   }
 
   async load(url: string, crossOrigin: "anonymous" | null = null): Promise<void> {
-    await this.ensureStarted();
+    if (!this.context) this.createGraph();
     if (!this.context) throw new Error("Web Audio 不可用");
 
     const requestId = ++this.requestId;
@@ -624,12 +624,16 @@ class TauriAudioEngine {
   }
 }
 
+function isAndroidRuntime(): boolean {
+  return typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+}
+
 const browserAudioEngine = new BrowserAudioEngine();
 const tauriAudioEngine = new TauriAudioEngine();
 
-export const audioEngine: BrowserAudioEngine | TauriAudioEngine = isTauriRuntime()
-  ? tauriAudioEngine
-  : browserAudioEngine;
+// 桌面端使用原生 Rust(symphonia+cpal) 引擎；安卓端使用系统 WebView 硬件音频 + Web Audio DSP，避免大体积 IPC 传输与 oboe 兼容问题
+export const audioEngine: BrowserAudioEngine | TauriAudioEngine =
+  isTauriRuntime() && !isAndroidRuntime() ? tauriAudioEngine : browserAudioEngine;
 
 if (typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
   (window as typeof window & { __moshengAudioEngine?: BrowserAudioEngine | TauriAudioEngine }).__moshengAudioEngine =

@@ -63,12 +63,12 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2.5 md:min-w-0 md:max-w-lg md:flex-1 md:gap-3 md:px-4">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5 md:min-w-0 md:max-w-lg md:flex-1 md:gap-3 md:px-4">
         <button
           type="button"
           aria-label="上一首"
           onClick={() => dispatch({ type: "prevTrack" })}
-          className="hidden text-white/55 transition hover:text-white sm:block"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white active:scale-95"
         >
           <PreviousIcon className="h-4 w-4" />
         </button>
@@ -76,7 +76,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
           type="button"
           aria-label={state.isPlaying ? "暂停" : "播放"}
           onClick={() => dispatch({ type: "togglePlay" })}
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0b0b0f] transition hover:scale-105"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0b0b0f] transition hover:scale-105 active:scale-95"
         >
           {state.isPlaying ? <PauseIcon className="h-3.5 w-3.5" /> : <PlayIcon className="ml-0.5 h-3.5 w-3.5" />}
         </button>
@@ -84,7 +84,7 @@ export function FloatingPlayer({ visible }: { visible: boolean }) {
           type="button"
           aria-label="下一首"
           onClick={() => dispatch({ type: "nextTrack" })}
-          className="text-white/65 transition hover:text-white"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white active:scale-95"
         >
           <NextIcon className="h-4 w-4" />
         </button>

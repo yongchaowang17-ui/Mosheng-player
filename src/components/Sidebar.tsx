@@ -116,11 +116,11 @@ export function Sidebar() {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => dispatch({ type: "setView", view })}
-                className={`flex min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] transition active:scale-95 ${
-                  active ? "accent-text font-medium" : "text-white/50 hover:text-white/80"
+                className={`mobile-tab-item flex min-h-[46px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1 text-[10px] leading-none transition-all duration-200 active:scale-95 ${
+                  active ? "mobile-tab-item-active accent-text font-semibold" : "text-white/55 hover:text-white/85"
                 }`}
               >
-                <Icon className="h-5 w-5" />
+                <Icon className="h-[19px] w-[19px]" />
                 <span>{label}</span>
               </button>
             );
