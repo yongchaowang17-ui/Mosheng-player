@@ -108,7 +108,7 @@ fn default_reverb_mode() -> String {
 }
 
 fn default_input_gain() -> f32 {
-    100.0
+    1.0
 }
 
 fn default_pitch() -> f32 {

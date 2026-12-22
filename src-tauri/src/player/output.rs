@@ -518,16 +518,28 @@ fn write_output(data: &mut [f32], state: &OutputCallbackState) {
     let playback_rate = f64::from(f32::from_bits(state.rate.load(Ordering::Acquire)));
     let step = f64::from(buffer.source_rate) * playback_rate / f64::from(state.output_rate);
     let frames = data.len() / state.output_channels as usize;
+    let total_frames = buffer.total_frames() as usize;
+    if total_frames == 0 {
+        return;
+    }
 
     for frame in 0..frames {
-        let source_frame = buffer.source_pos.floor();
-        if source_frame >= buffer.total_frames() as f64 {
+        let pos = buffer.source_pos;
+        if pos < 0.0 || pos >= total_frames as f64 {
             break;
         }
-        let source_index = source_frame as usize * buffer.channels;
-        let left = buffer.samples.get(source_index).copied().unwrap_or(0.0);
+        let base_frame = pos.floor() as usize;
+        let frac = (pos - base_frame as f64) as f32;
+        let next_frame = (base_frame + 1).min(total_frames - 1);
+        let base_index = base_frame * buffer.channels;
+        let next_index = next_frame * buffer.channels;
+        let left0 = buffer.samples.get(base_index).copied().unwrap_or(0.0);
+        let left1 = buffer.samples.get(next_index).copied().unwrap_or(left0);
+        let left = left0 + (left1 - left0) * frac;
         let right = if buffer.channels > 1 {
-            buffer.samples.get(source_index + 1).copied().unwrap_or(0.0)
+            let right0 = buffer.samples.get(base_index + 1).copied().unwrap_or(0.0);
+            let right1 = buffer.samples.get(next_index + 1).copied().unwrap_or(right0);
+            right0 + (right1 - right0) * frac
         } else {
             left
         };

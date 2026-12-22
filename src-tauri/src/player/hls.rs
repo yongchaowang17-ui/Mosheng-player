@@ -128,7 +128,9 @@ where
                         payload.extend_from_slice(init);
                     }
                     payload.extend_from_slice(&decrypted);
-                    let audio = decode_bytes(payload)?;
+                    let audio = tokio::task::spawn_blocking(move || decode_bytes(payload))
+                        .await
+                        .map_err(|error| PlayerError::Decode(error.to_string()))??;
                     Ok::<_, PlayerError>((index, audio, segment.duration_ms))
                 }
             })
@@ -321,7 +323,11 @@ fn parse_attribute_part<'a>(part: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn parse_iv(value: &str) -> Option<[u8; 16]> {
-    let value = value.trim().trim_start_matches("0x");
+    let value = value.trim();
+    let value = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value);
     if value.len() != 32 {
         return None;
     }
@@ -416,6 +422,10 @@ mod tests {
             "https://example.com/live/segment-43.ts"
         );
         assert_eq!(playlist.key.as_ref().unwrap().iv.unwrap()[15], 42);
+        assert_eq!(
+            parse_iv("0X0000000000000000000000000000002A").unwrap()[15],
+            42
+        );
         assert!(playlist.endlist);
         assert_eq!(playlist.target_duration_ms, 1_000);
 

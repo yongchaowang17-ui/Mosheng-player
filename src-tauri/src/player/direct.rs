@@ -217,9 +217,14 @@ pub async fn fetch_bytes(
 }
 
 pub async fn load_path(path: &str) -> Result<DecodedAudio, PlayerError> {
-    let bytes =
-        std::fs::read(Path::new(path)).map_err(|error| PlayerError::Request(error.to_string()))?;
-    decode_bytes(bytes)
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let bytes =
+            std::fs::read(Path::new(&path)).map_err(|error| PlayerError::Request(error.to_string()))?;
+        decode_bytes(bytes)
+    })
+    .await
+    .map_err(|error| PlayerError::Decode(error.to_string()))?
 }
 
 pub async fn load_url(
@@ -228,8 +233,12 @@ pub async fn load_url(
     headers: &HashMap<String, String>,
 ) -> Result<DecodedAudio, PlayerError> {
     let _ = client;
-    let source = HttpMediaSource::new(url, headers)?;
-    tokio::task::spawn_blocking(move || decode_media_source(Box::new(source)))
-        .await
-        .map_err(|error| PlayerError::Decode(error.to_string()))?
+    let url = url.to_owned();
+    let headers = headers.clone();
+    tokio::task::spawn_blocking(move || {
+        let source = HttpMediaSource::new(&url, &headers)?;
+        decode_media_source(Box::new(source))
+    })
+    .await
+    .map_err(|error| PlayerError::Decode(error.to_string()))?
 }

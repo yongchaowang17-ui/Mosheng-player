@@ -126,44 +126,6 @@ function buildBody(options: LxRequestOptions): BodyInit | undefined {
   return undefined;
 }
 
-async function requestAsync(
-  url: string,
-  rawOptions: LxRequestOptions = {},
-): Promise<LxResponse> {
-  const controller = new AbortController();
-  const timeout = rawOptions.response_timeout ?? rawOptions.timeout ?? 60_000;
-  const timer = window.setTimeout(() => controller.abort(), Math.min(timeout, 60_000));
-  try {
-    const response = await fetch(url, {
-      method: (rawOptions.method ?? "get").toUpperCase(),
-      headers: rawOptions.headers,
-      body: buildBody(rawOptions),
-      signal: controller.signal,
-    });
-    const raw = await response.text();
-    let body: unknown = raw;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      // Keep text responses as-is.
-    }
-    const headers: Record<string, string> = {};
-    response.headers.forEach((value, key) => {
-      headers[key.toLowerCase()] = value;
-    });
-    return {
-      statusCode: response.status,
-      statusMessage: response.statusText,
-      headers,
-      bytes: raw.length,
-      raw,
-      body,
-    };
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 export async function loadLxSource(spec: LxSourceSpec): Promise<LxSourceRuntime> {
   if (!spec.script && !spec.scriptUrl) throw new Error("音源脚本地址为空");
   const cacheKey = `${spec.id}:${spec.scriptUrl ?? `inline:${spec.script?.length ?? 0}`}`;

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { TRACKS } from "../data/tracks";
+import { request as httpRequest } from "../lib/http";
 import { audioEngine, EQ_FREQUENCIES } from "../lib/audioEngine";
 import { EQ_PRESETS, REVERB_MODES, type ReverbMode } from "../lib/soundEffects";
 import {
@@ -421,7 +422,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               const endpoint = new URL(source.endpoint, window.location.href);
               endpoint.searchParams.set("id", track.id);
               if (options.quality) endpoint.searchParams.set("quality", options.quality);
-              const response = await fetch(endpoint, {
+              const response = await httpRequest(endpoint, {
                 signal,
                 headers: { Accept: "application/json" },
               });

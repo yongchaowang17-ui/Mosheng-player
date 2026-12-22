@@ -284,7 +284,9 @@ async fn run_load(
             apply_decoded(&shared, generation, audio, true)?;
         }
         AudioSource::Bytes { data } => {
-            let audio = super::decode::decode_bytes(data)?;
+            let audio = tokio::task::spawn_blocking(move || super::decode::decode_bytes(data))
+                .await
+                .map_err(|error| PlayerError::Decode(error.to_string()))??;
             if generation != shared.generation.load(Ordering::Acquire) {
                 return Err(PlayerError::Stopped);
             }
@@ -354,7 +356,7 @@ async fn load_hls_audio(
             inner.buffered_ms = total_duration;
         }
         let _ = shared.events.send(PlayerEvent::Position {
-            current_ms: 0,
+            current_ms: shared.output.position_ms(),
             duration_ms: Some(total_duration),
             buffered_ms: total_duration,
         });

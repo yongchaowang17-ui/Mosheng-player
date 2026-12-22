@@ -594,7 +594,12 @@ class TauriAudioEngine {
       ...(settings.surroundRadius !== undefined ? { surroundRadius: settings.surroundRadius } : {}),
       ...(settings.bypass !== undefined ? { bypass: settings.bypass } : {}),
     };
-    void invoke("player_apply_effects", { effects: this.effects });
+    void invoke("player_apply_effects", {
+      effects: {
+        ...this.effects,
+        inputGain: this.effects.inputGain / 100,
+      },
+    });
   }
 
   async loadFile(file: File): Promise<void> {
