@@ -1,74 +1,59 @@
-# 墨声 Mosheng Agent 指南
+# 墨声 Mosheng 架构与命令指南
 
-## 项目概览
+## 架构
 
-墨声是基于 Tauri 2、React、TypeScript、Tailwind CSS 的本地优先桌面音乐播放器。
+墨声基于 **Tauri 2 + React 19 + TypeScript + Tailwind CSS v4 + Rust**，支持 macOS、Windows、Linux 与 Android。
 
-- 前端入口：`src/main.tsx`
-- 应用壳与视图切换：`src/App.tsx`
-- 全局播放状态：`src/state/player.tsx`
-- Tauri 后端：`src-tauri/`
-- 音源脚本：`plugins/`（独立于安装包，用户在设置中导入）
+- **前端壳与状态**：`src/main.tsx`（入口）、`src/App.tsx`（视图切换与全局快捷键）、`src/state/player.tsx`（全局播放状态与队列）。
+- **双引擎音频**：`src/lib/audioEngine.ts`
+  - 桌面端：`TauriAudioEngine` → Rust 原生引擎（`src-tauri/src/player/`：`symphonia` 解码、`hls.rs`、`cpal` 懒初始化输出与 DSP）。
+  - 安卓端：`BrowserAudioEngine` → Android WebView 硬件 `<audio>` + Web Audio DSP，远程流经 `@tauri-apps/plugin-http` 绕过 CORS。
+- **音源与搜索**：
+  - `src/lib/lxSourceRuntime.ts`、`src/lib/sourceResolver.ts`：LX 兼容脚本加载与多源回退解析（`plugins/*.js` 独立于安装包）。
+  - `src/lib/searchKernel.ts`、`src/lib/lyrics.ts`：网易（默认）/ QQ / 酷狗 / 酷我 / 咪咕搜索、封面与歌词解析。
+  - `src/lib/downloader.ts`、`src-tauri/src/lib.rs`：音乐下载。
+- **界面模块**：
+  - `src/components/`：侧边栏与移动端悬浮苹果风格导航栏（`Sidebar.tsx`）、迷你播放条（`FloatingPlayer.tsx`）、全局搜索（`GlobalSearch.tsx`）、提示条（`Toast.tsx`）。
+  - `src/features/`：`home`、`library`、`player`（`FlowView`、`LyricsPanel`、`EqualizerPanel`）、`settings`（`AppearancePanel`、`SourceManager`、`AboutPanel`）。
+  - 响应式断点 `768px`：桌面端左侧栏，移动端悬浮胶囊底栏与双层悬浮迷你播放条。
+- **Tauri 后端与构建**：
+  - `src-tauri/src/commands/player.rs`：二进制 IPC（`player_load_bytes`）与播放控制命令。
+  - `src-tauri/build.rs`：Android 目标注入 16KB 页对齐与 C++ ABI 静态链接（`-static-libstdc++`、`c++_static`、`c++abi`）。
+  - `.github/workflows/release.yml`：Windows / Linux / Android 自动构建、16KB 与符号校验及 Release 发布。
 
-## 常用命令
+## 命令
+
+### 日常开发
 
 ```bash
 pnpm install
-pnpm dev
+pnpm dev          # Web 开发与 UI 验证：http://localhost:5173/
+pnpm tauri dev    # 启动桌面端调试窗口
+```
+
+除非明确要求构建或打包，否则只使用 `pnpm dev` 验证前端与 UI。
+
+### 桌面构建与类型检查
+
+```bash
+pnpm exec tsc --noEmit -p tsconfig.app.json
+pnpm exec tsc --noEmit -p tsconfig.node.json
 pnpm build
-pnpm tauri dev
 pnpm tauri build
 ```
 
-开发页面默认地址：`http://localhost:5173/`
+正式 macOS 应用仅保留在 `/Applications/墨声 Mosheng.app`，不在工作区保留 `.app` 副本。
 
-除非用户明确要求构建或打包，否则只使用 `pnpm dev` 做开发和 UI 验证，不要运行 `pnpm build` 或 `pnpm tauri build`。
+### Android 本地打包与调试
 
-## 核心链路
+```bash
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+export ANDROID_NDK_HOME="$NDK_HOME"
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 
-### 音源脚本
+pnpm tauri android init --skip-targets-install --ci
+pnpm tauri android build --apk --target aarch64 --ci
+```
 
-- `src/data/sourceScripts.ts`：内置脚本配置。
-- `src/lib/lxSourceRuntime.ts`：加载、缓存、初始化 LX 音源脚本。
-- `src/lib/sourceResolver.ts`：按优先级解析本地、缓存、远端和脚本音源。
-- `plugins/*.js`：独立音源脚本文件，不进入前端 `dist/` 或安装包。
-
-同源/本地脚本在 Tauri 中必须走 Webview 原生 `fetch`；远程 HTTP 资源走 `@tauri-apps/plugin-http`。Tauri HTTP scope 位于 `src-tauri/capabilities/default.json`，包含 `http://*` 和 `https://*`。
-
-### 搜索与分页
-
-- `src/lib/searchKernel.ts`：酷我、酷狗、QQ、网易、咪咕搜索 Provider。
-- `src/features/library/hooks/useOnlineLibrary.ts`：当前平台搜索、分页、去重、自动加载状态。
-- `src/features/library/components/OnlineLibraryView.tsx`：在线曲库视图。
-
-在线曲库使用底部 `IntersectionObserver` 哨兵自动加载下一页，不显示“加载更多”按钮。切换平台或搜索词时必须回到第一页。
-
-### UI 约定
-
-- 保持现有深色主题、系统字体和半透明材质。
-- 平台切换使用 Apple 风格右侧抽屉：圆角、列表选中勾选、“完成”关闭。
-- “在线曲库”标题本身是平台抽屉入口。
-- 有搜索词时折叠大标题，打开抽屉时恢复完整标题，清空搜索后恢复原样。
-- 全局搜索只在资料库、在线曲库、歌手页和本地曲库显示；正在播放、详情、设置、音源平台隐藏。
-- 768px 是主要响应式断点；窄屏优先保证播放控件、抽屉和搜索框不重叠。
-
-## 验证要求
-
-修改 UI 后至少检查：
-
-1. 390px、800px、1440px 视口。
-2. 搜索框显示/隐藏页面范围。
-3. 平台抽屉打开、切换、关闭。
-4. 搜索后标题折叠与恢复。
-5. 自动分页、平台切换后回到第一页。
-6. 浏览器控制台无新增错误。
-
-当前项目没有自动化测试脚本，运行时验证以开发页面和 TypeScript/Vite 构建结果为准。
-
-## 应用安装
-
-正式应用只保留：
-
-`/Applications/墨声 Mosheng.app`
-
-不要在工作区额外保留可运行的 `.app` 副本；`src-tauri/target/release/bundle/` 只作为构建产物处理。
+未签名 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/universal/release/`，需经 `zipalign -P 16 -f 4` 与 `apksigner`（v1/v2/v3）签名后安装到模拟器或真机。

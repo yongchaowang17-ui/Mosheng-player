@@ -1,5 +1,8 @@
 node_modules
 dist
 src-tauri/target
+src-tauri/gen/android
+.idea
 .DS_Store
 *.local
+DEVLOG.md
