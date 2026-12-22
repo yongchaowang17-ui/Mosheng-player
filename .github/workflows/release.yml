@@ -114,6 +114,8 @@ jobs:
         run: pnpm tauri android init --ci
 
       - name: Build Android release APK
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
         run: pnpm tauri android build --apk --target aarch64
 
       - name: Sign Android APK
