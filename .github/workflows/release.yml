@@ -137,9 +137,9 @@ jobs:
           mkdir -p dist-apk
           ALIGNED_APK="dist-apk/aligned.apk"
           SIGNED_APK="dist-apk/Mosheng-android-arm64-signed.apk"
-          # 验证原生库已满足 Android 15/16（如澎湃 OS 4.0）16KB 内存页对齐要求
+          # 验证原生库已满足 Android 15/16（如澎湃 OS 4.0）16KB 内存页对齐要求且无缺失 C++ ABI 符号
           python3 - "${UNSIGNED_APK}" <<'PY'
-          import struct, sys, zipfile
+          import struct, subprocess, sys, tempfile, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               so = z.read("lib/arm64-v8a/libmosheng_lib.so")
           e_phoff = struct.unpack_from("<Q", so, 32)[0]
@@ -152,6 +152,13 @@ jobs:
                   aligns.append(p_align)
           print("libmosheng_lib.so PT_LOAD p_align:", aligns)
           assert aligns and all(a >= 16384 for a in aligns), f"16KB alignment check failed: {aligns}"
+          with tempfile.NamedTemporaryFile(suffix=".so") as tmp:
+              tmp.write(so)
+              tmp.flush()
+              nm = subprocess.check_output(["nm", "-D", "-u", tmp.name], text=True)
+              bad = [line.strip() for line in nm.splitlines() if "__cxa_" in line or " _Z" in line]
+              print("Undefined C++ symbols:", bad)
+              assert not bad, f"Unresolved C++ symbols in libmosheng_lib.so: {bad}"
           PY
           "${BT_DIR}/zipalign" -P 16 -f 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
 
