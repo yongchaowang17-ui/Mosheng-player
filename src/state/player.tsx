@@ -164,7 +164,7 @@ const initialState: PlayerState = {
   reloadNonce: 0,
   forceRefresh: false,
   sourceUrl: null,
-  activePlatform: "kw",
+  activePlatform: "wy",
   selectedArtist: null,
   sources: loadSources(),
   ...initialLibrary,

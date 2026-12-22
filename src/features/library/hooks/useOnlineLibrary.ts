@@ -36,12 +36,12 @@ export type LibraryRow =
     };
 
 export const PLATFORMS: Array<{ id: Platform; label: string; detail: string }> = [
-  { id: "local", label: "本地曲库", detail: "已载入曲目" },
+  { id: "wy", label: "网易云音乐", detail: "默认在线平台" },
   { id: "kw", label: "酷我音乐", detail: "在线搜索" },
   { id: "kg", label: "酷狗音乐", detail: "在线搜索" },
-  { id: "tx", label: "QQ 音乐", detail: "已识别" },
-  { id: "wy", label: "网易云音乐", detail: "已识别" },
-  { id: "mg", label: "咪咕音乐", detail: "已识别" },
+  { id: "tx", label: "QQ 音乐", detail: "在线搜索" },
+  { id: "mg", label: "咪咕音乐", detail: "在线搜索" },
+  { id: "local", label: "本地曲库", detail: "已载入曲目" },
 ];
 
 const PAGE_SIZE = 50;
@@ -59,7 +59,7 @@ function createSearchProvider(platform: Platform): SearchProvider {
     case "mg":
       return new MiguSearchProvider();
     default:
-      return new KuwoSearchProvider();
+      return new NeteaseSearchProvider();
   }
 }
 

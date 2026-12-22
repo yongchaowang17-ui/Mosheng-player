@@ -94,6 +94,15 @@ export function GlobalSearch() {
     setFocused(false);
   }
 
+  function submitSearch() {
+    if (!state.query.trim()) return;
+    if (state.activePlatform === "local") {
+      dispatch({ type: "setActivePlatform", platform: "wy" });
+    }
+    dispatch({ type: "setView", view: "library" });
+    setFocused(false);
+  }
+
   function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
@@ -124,11 +133,7 @@ export function GlobalSearch() {
         return;
       }
       if (state.query.trim()) {
-        if (state.activePlatform === "local") {
-          dispatch({ type: "setActivePlatform", platform: "kw" });
-        }
-        dispatch({ type: "setView", view: "library" });
-        setFocused(false);
+        submitSearch();
         event.currentTarget.blur();
       }
     }
@@ -160,16 +165,27 @@ export function GlobalSearch() {
           className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/40"
         />
         {state.query ? (
-          <button
-            type="button"
-            aria-label="清空搜索"
-            onClick={() => dispatch({ type: "setQuery", query: "" })}
-            className="rounded-full p-1 text-white/45 transition hover:bg-white/10 hover:text-white"
-          >
-            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="m6 6 12 12M18 6 6 18" />
-            </svg>
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => dispatch({ type: "setQuery", query: "" })}
+              className="rounded-full p-1 text-white/45 transition hover:bg-white/10 hover:text-white"
+            >
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="确认搜索"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={submitSearch}
+              className="rounded-full accent-bg px-2.5 py-1 text-[11px] font-medium text-white transition hover:brightness-110"
+            >
+              搜索
+            </button>
+          </div>
         ) : (
           <span className="hidden font-mono text-[10px] text-white/30 sm:block">⌘ K</span>
         )}

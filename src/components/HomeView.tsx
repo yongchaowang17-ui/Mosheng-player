@@ -31,7 +31,7 @@ export function HomeView() {
 
   function openCategory(searchText: string) {
     if (state.activePlatform === "local") {
-      dispatch({ type: "setActivePlatform", platform: "kw" });
+      dispatch({ type: "setActivePlatform", platform: "wy" });
     }
     dispatch({ type: "setQuery", query: searchText });
     dispatch({ type: "setView", view: "library" });
