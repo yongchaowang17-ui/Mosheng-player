@@ -1,9 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import { colorLabel, formatTime, parseTime } from "../lib/color";
 import { audioEngine } from "../lib/audioEngine";
+import { downloadTrack } from "../lib/downloader";
 import { usePlayer } from "../state/player";
 import {
   ChevronDownIcon,
+  DownloadIcon,
   EqualizerIcon,
   HeartIcon,
   NextIcon,
@@ -33,6 +35,24 @@ export function FlowView() {
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const progressRef = useRef<HTMLDivElement>(null);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [downloading, setDownloading] = useState(false);
+
+  async function handleDownloadCurrent() {
+    if (downloading) return;
+    setDownloading(true);
+    dispatch({ type: "showToast", message: `正在下载：${currentTrack.title}…` });
+    try {
+      const result = await downloadTrack(currentTrack, state.sources);
+      dispatch({ type: "showToast", message: result });
+    } catch (caught) {
+      dispatch({
+        type: "showToast",
+        message: caught instanceof Error ? caught.message : "下载失败，请检查音源脚本",
+      });
+    } finally {
+      setDownloading(false);
+    }
+  }
   const duration = state.audioDuration || parseTime(currentTrack.duration);
   const displayTime = scrubTime ?? state.elapsed;
   const progress = duration > 0 ? Math.min(100, Math.max(0, (displayTime / duration) * 100)) : 0;
@@ -198,25 +218,39 @@ export function FlowView() {
                 ) : null}
               </p>
             </div>
-            <button
-              type="button"
-              aria-label={state.isLiked ? "取消喜欢" : "喜欢"}
-              aria-pressed={state.isLiked}
-              onClick={() => {
-                dispatch({ type: "toggleLike" });
-                dispatch({
-                  type: "showToast",
-                  message: state.isLiked ? "已取消喜欢" : "已加入我喜欢的音乐",
-                });
-              }}
-              className="shrink-0 rounded-full bg-white/10 p-2 text-white/75 transition hover:bg-white/20 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
-            >
-              <HeartIcon
-                className="h-5 w-5"
-                fill={state.isLiked ? "var(--accent-dynamic)" : "none"}
-                stroke={state.isLiked ? "var(--accent-dynamic)" : "currentColor"}
-              />
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={downloading}
+                title="下载当前歌曲"
+                aria-label="下载当前歌曲"
+                onClick={() => void handleDownloadCurrent()}
+                className={`rounded-full bg-white/10 p-2 text-white/75 transition hover:bg-white/20 hover:text-white disabled:opacity-50 ${
+                  downloading ? "animate-pulse accent-text" : ""
+                }`}
+              >
+                <DownloadIcon className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                aria-label={state.isLiked ? "取消喜欢" : "喜欢"}
+                aria-pressed={state.isLiked}
+                onClick={() => {
+                  dispatch({ type: "toggleLike" });
+                  dispatch({
+                    type: "showToast",
+                    message: state.isLiked ? "已取消喜欢" : "已加入我喜欢的音乐",
+                  });
+                }}
+                className="shrink-0 rounded-full bg-white/10 p-2 text-white/75 transition hover:bg-white/20 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fa586a]"
+              >
+                <HeartIcon
+                  className="h-5 w-5"
+                  fill={state.isLiked ? "var(--accent-dynamic)" : "none"}
+                  stroke={state.isLiked ? "var(--accent-dynamic)" : "currentColor"}
+                />
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 min-h-0 md:mt-6">

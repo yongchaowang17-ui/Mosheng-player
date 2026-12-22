@@ -1,6 +1,9 @@
+import { useState } from "react";
 import type { LibraryRow } from "../hooks/useOnlineLibrary";
+import { downloadTrack } from "../../../lib/downloader";
+import { remoteResultToTrack } from "../../../lib/remoteTrack";
 import { usePlayer } from "../../../state/player";
-import { PauseIcon, PlayIcon } from "../../../components/Icons";
+import { DownloadIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
 
 type Props = {
   rows: LibraryRow[];
@@ -23,7 +26,26 @@ export function TrackTable({
   onOpenDetail,
   onOpenArtist,
 }: Props) {
-  const { state, currentTrack } = usePlayer();
+  const { state, dispatch, currentTrack } = usePlayer();
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  async function handleDownload(row: LibraryRow) {
+    if (downloadingId === row.id) return;
+    setDownloadingId(row.id);
+    dispatch({ type: "showToast", message: `正在下载：${row.title}…` });
+    try {
+      const track = "track" in row ? row.track : remoteResultToTrack(row.result);
+      const result = await downloadTrack(track, state.sources);
+      dispatch({ type: "showToast", message: result });
+    } catch (caught) {
+      dispatch({
+        type: "showToast",
+        message: caught instanceof Error ? caught.message : "下载失败，请检查音源脚本",
+      });
+    } finally {
+      setDownloadingId((current) => (current === row.id ? null : current));
+    }
+  }
 
   return (
     <div className="mt-4 overflow-hidden rounded-xl border border-white/10 bg-white/[0.045] backdrop-blur-xl">
@@ -120,6 +142,28 @@ export function TrackTable({
               </span>
               <span className="hidden w-[120px] shrink-0 truncate text-xs text-white/50 sm:block">{row.album}</span>
               <span className="w-10 shrink-0 text-right text-xs tabular-nums text-white/45">{row.duration}</span>
+              <span
+                role="button"
+                tabIndex={0}
+                title="下载歌曲"
+                aria-label={`下载 ${row.title}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void handleDownload(row);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void handleDownload(row);
+                  }
+                }}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/45 transition hover:bg-white/10 hover:text-white ${
+                  downloadingId === row.id ? "animate-pulse accent-text" : ""
+                }`}
+              >
+                <DownloadIcon className="h-4 w-4" />
+              </span>
             </button>
           );
         })

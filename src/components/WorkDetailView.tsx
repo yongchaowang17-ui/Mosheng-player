@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { formatTime, parseTime } from "../lib/color";
+import { downloadTrack } from "../lib/downloader";
 import { usePlayer } from "../state/player";
+import { DownloadIcon } from "./Icons";
 import { PlaybackControls } from "./common/PlaybackControls";
 import { SectionHeader } from "./common/SectionHeader";
 import { Panel } from "./common/Panel";
@@ -8,7 +11,25 @@ import { LyricsPanel } from "../features/player/components/LyricsPanel";
 
 export function WorkDetailView() {
   const { state, dispatch, currentTrack } = usePlayer();
+  const [downloading, setDownloading] = useState(false);
   const duration = state.audioDuration || parseTime(currentTrack.duration);
+
+  async function handleDownload() {
+    if (downloading) return;
+    setDownloading(true);
+    dispatch({ type: "showToast", message: `正在下载：${currentTrack.title}…` });
+    try {
+      const result = await downloadTrack(currentTrack, state.sources);
+      dispatch({ type: "showToast", message: result });
+    } catch (caught) {
+      dispatch({
+        type: "showToast",
+        message: caught instanceof Error ? caught.message : "下载失败，请检查音源脚本",
+      });
+    } finally {
+      setDownloading(false);
+    }
+  }
   const progress = duration > 0 ? (state.elapsed / duration) * 100 : 0;
 
   return (
@@ -39,6 +60,15 @@ export function WorkDetailView() {
               <span className="rounded-full border border-white/10 bg-white/[0.06] px-3 py-1 text-[11px] text-white/50">
                 {state.playbackStatus === "playing" ? "播放中" : state.playbackStatus === "error" ? "播放异常" : "已就绪"}
               </span>
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => void handleDownload()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/10 px-3 py-1 text-[11px] text-white/85 transition hover:bg-white/15 disabled:opacity-50"
+              >
+                <DownloadIcon className="h-3.5 w-3.5" />
+                <span>{downloading ? "下载中…" : "下载音频"}</span>
+              </button>
             </div>
 
             <Panel className="mt-7 p-4" label="播放详情">
