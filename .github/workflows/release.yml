@@ -135,7 +135,23 @@ jobs:
           mkdir -p dist-apk
           ALIGNED_APK="dist-apk/aligned.apk"
           SIGNED_APK="dist-apk/Mosheng-android-arm64-signed.apk"
-          "${BT_DIR}/zipalign" -f -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+          # 验证原生库已满足 Android 15/16（如澎湃 OS 4.0）16KB 内存页对齐要求
+          python3 - "${UNSIGNED_APK}" <<'PY'
+          import struct, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              so = z.read("lib/arm64-v8a/libmosheng_lib.so")
+          e_phoff = struct.unpack_from("<Q", so, 32)[0]
+          e_phentsize, e_phnum = struct.unpack_from("<HH", so, 54)
+          aligns = []
+          for i in range(e_phnum):
+              off = e_phoff + i * e_phentsize
+              p_type, _, _, _, _, _, _, p_align = struct.unpack_from("<IIQQQQQQ", so, off)
+              if p_type == 1:
+                  aligns.append(p_align)
+          print("libmosheng_lib.so PT_LOAD p_align:", aligns)
+          assert aligns and all(a >= 16384 for a in aligns), f"16KB alignment check failed: {aligns}"
+          PY
+          "${BT_DIR}/zipalign" -P 16 -f 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
 
           if [ -n "${ANDROID_KEY_BASE64:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
             KEYSTORE="${RUNNER_TEMP}/release.keystore"
