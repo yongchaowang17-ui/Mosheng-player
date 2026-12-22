@@ -31,7 +31,9 @@ body,
 body {
   overflow: hidden;
   overscroll-behavior: none;
-  background: var(--bg-base);
+  background:
+    radial-gradient(ellipse 70% 45% at 50% -10%, color-mix(in srgb, var(--accent-dynamic) 12%, transparent), transparent 70%),
+    var(--bg-base);
   color: var(--text-primary);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
@@ -308,17 +310,22 @@ button.source-badge:hover {
 }
 
 @media (min-width: 768px) {
+  .mobile-tab-bar {
+    display: none !important;
+  }
+
   .floating-bar {
-    right: 0;
-    bottom: 0;
-    left: 240px;
-    height: 76px;
-    padding: 0 24px;
-    border: 0;
-    border-top: 1px solid var(--border-subtle);
-    border-radius: 0;
-    background: rgba(24, 24, 30, 0.72);
-    box-shadow: none;
+    right: 16px;
+    bottom: 14px;
+    left: 256px;
+    height: 70px;
+    padding: 0 20px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 18px;
+    background: rgba(24, 24, 30, 0.8);
+    box-shadow:
+      0 18px 44px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
 }
 

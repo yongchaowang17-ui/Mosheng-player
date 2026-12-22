@@ -3,14 +3,14 @@ import { TRACKS } from "../data/tracks";
 import { usePlayer } from "../state/player";
 
 const categories = [
-  { title: "国语流行", query: "国语流行", subtitle: "熟悉的旋律", color: "from-rose-500/90 to-rose-900/80" },
-  { title: "K-Pop", query: "KPOP", subtitle: "节奏与舞台", color: "from-fuchsia-500/90 to-indigo-900/80" },
-  { title: "国际流行", query: "欧美流行", subtitle: "全球热门", color: "from-sky-500/90 to-blue-900/80" },
-  { title: "粤语流行", query: "粤语经典", subtitle: "港乐经典", color: "from-violet-500/90 to-purple-900/80" },
-  { title: "摇滚", query: "摇滚", subtitle: "吉他与现场", color: "from-orange-500/90 to-red-950/80" },
-  { title: "电子", query: "电子音乐", subtitle: "合成器脉冲", color: "from-cyan-500/90 to-teal-950/80" },
-  { title: "民谣", query: "民谣", subtitle: "木吉他与人声", color: "from-lime-500/90 to-emerald-950/80" },
-  { title: "深夜模式", query: "轻音乐 助眠", subtitle: "低亮度听感", color: "from-slate-500/90 to-slate-950/80" },
+  { title: "国语流行", query: "国语流行", subtitle: "熟悉的旋律", color: "from-[#3a1622] via-[#26121b] to-[#141118]" },
+  { title: "K-Pop", query: "KPOP", subtitle: "节奏与舞台", color: "from-[#2d1738] via-[#1f1328] to-[#131118]" },
+  { title: "国际流行", query: "欧美流行", subtitle: "全球热门", color: "from-[#14283e] via-[#121c2c] to-[#11131a]" },
+  { title: "粤语经典", query: "粤语经典", subtitle: "港乐记忆", color: "from-[#2b1c3d] via-[#1d152b] to-[#121118]" },
+  { title: "摇滚现场", query: "摇滚", subtitle: "吉他与律动", color: "from-[#3a1f16] via-[#261612] to-[#141114]" },
+  { title: "电子氛围", query: "电子音乐", subtitle: "合成器脉冲", color: "from-[#122e35] via-[#112026] to-[#111418]" },
+  { title: "独立民谣", query: "民谣", subtitle: "木吉他与人声", color: "from-[#172f24] via-[#12211b] to-[#111514]" },
+  { title: "深夜纯音", query: "轻音乐 助眠", subtitle: "低亮度沉浸", color: "from-[#232531] via-[#191b24] to-[#121218]" },
 ];
 
 export function HomeView() {
@@ -40,29 +40,67 @@ export function HomeView() {
   return (
     <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+68px)] md:px-10 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-6xl">
-        <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-blue-600 via-indigo-500 to-violet-600 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.28)] md:p-8">
-          <div className="relative z-10 max-w-xl">
-            <div className="text-xs font-medium uppercase tracking-[0.18em] text-white/65">Mosheng Radio</div>
-            <h1 className="mt-2 text-2xl font-semibold text-white md:text-3xl">今天听点什么？</h1>
-            <p className="mt-2 max-w-md text-sm leading-6 text-white/75">
-              从本地曲库到在线音源，按你的听感继续探索。
-            </p>
+        <div className="relative overflow-hidden rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#231822] via-[#17171f] to-[#111116] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.36)] md:p-8">
+          <div className="relative z-10 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+            <div className="max-w-lg">
+              <div className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-white/45">
+                <span className="h-1.5 w-1.5 rounded-full accent-bg" />
+                <span>Listen Now</span>
+              </div>
+              <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-white md:text-3xl">
+                现在就听
+              </h1>
+              <p className="mt-2 text-sm leading-6 text-white/55">
+                {currentTrack.title} · {currentTrack.artist}
+              </p>
+              <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!state.isPlaying) dispatch({ type: "togglePlay" });
+                    dispatch({ type: "setView", view: "flow" });
+                  }}
+                  className="rounded-full bg-[#fa586a] px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-950/40 transition hover:brightness-110"
+                >
+                  {state.isPlaying ? "正在播放" : "继续聆听"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: "setView", view: "library" })}
+                  className="rounded-full border border-white/12 bg-white/[0.07] px-4 py-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.13] hover:text-white"
+                >
+                  浏览在线曲库
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={() => dispatch({ type: "setView", view: "library" })}
-              className="mt-5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-blue-700 shadow-lg transition hover:bg-white/90"
+              onClick={() => dispatch({ type: "setView", view: "flow" })}
+              className="group relative hidden h-32 w-32 shrink-0 overflow-hidden rounded-2xl border border-white/15 shadow-2xl transition duration-300 hover:scale-[1.03] sm:block md:h-36 md:w-36"
+              style={{ background: currentTrack.cover }}
+              aria-label={`打开 ${currentTrack.title}`}
             >
-              浏览在线曲库
+              {currentTrack.imageUrl ? (
+                <img
+                  key={currentTrack.imageUrl}
+                  src={currentTrack.imageUrl}
+                  alt={currentTrack.title}
+                  className="h-full w-full object-cover"
+                  onError={(event) => {
+                    event.currentTarget.style.display = "none";
+                  }}
+                />
+              ) : null}
             </button>
           </div>
-          <div className="absolute -right-12 -top-16 h-64 w-64 rounded-full border border-white/20 bg-white/10 blur-2xl" />
-          <div className="absolute -bottom-24 right-24 h-56 w-56 rounded-full border border-white/10 bg-white/10 blur-2xl" />
+          <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#fa586a]/12 blur-3xl" />
         </div>
 
         <div className="mt-8 flex items-end justify-between gap-4">
           <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-white/35">Recently Played</div>
-            <h2 className="mt-1 text-xl font-semibold text-white">最近播放</h2>
+            <div className="text-[11px] uppercase tracking-[0.16em] text-white/35">Recently Played</div>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-white">最近播放</h2>
           </div>
           <button
             type="button"
@@ -124,8 +162,8 @@ export function HomeView() {
           <>
             <div className="mt-8 flex items-end justify-between gap-4">
               <div>
-                <div className="text-xs uppercase tracking-[0.16em] text-white/35">Recent search</div>
-                <h2 className="mt-1 text-xl font-semibold text-white">最近搜索</h2>
+                <div className="text-[11px] uppercase tracking-[0.16em] text-white/35">Recent search</div>
+                <h2 className="mt-1 text-xl font-semibold tracking-tight text-white">最近搜索</h2>
               </div>
               <button
                 type="button"
@@ -138,14 +176,14 @@ export function HomeView() {
             <button
               type="button"
               onClick={() => dispatch({ type: "setView", view: "library" })}
-              className="mt-4 flex w-full items-center gap-4 rounded-xl border border-white/10 bg-white/[0.055] p-4 text-left backdrop-blur-xl transition hover:bg-white/[0.09]"
+              className="mt-4 flex w-full items-center gap-4 rounded-xl border border-white/10 bg-white/[0.045] p-4 text-left backdrop-blur-xl transition hover:bg-white/[0.08]"
             >
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/10 text-lg text-white/80">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-base text-white/80">
                 {state.query.slice(0, 1).toUpperCase()}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-white">{state.query}</span>
-                <span className="mt-1 block text-xs text-white/45">搜索词 · 在线曲库</span>
+                <span className="mt-0.5 block text-xs text-white/45">搜索词 · 在线曲库</span>
               </span>
               <span className="text-white/40">›</span>
             </button>
@@ -154,8 +192,8 @@ export function HomeView() {
 
         <div className="mt-8 flex items-end justify-between gap-4">
           <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-white/35">Browse</div>
-            <h2 className="mt-1 text-xl font-semibold text-white">类别浏览</h2>
+            <div className="text-[11px] uppercase tracking-[0.16em] text-white/35">Browse</div>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-white">类别浏览</h2>
           </div>
           <span className="text-xs text-white/35">点击直接探索</span>
         </div>
@@ -166,12 +204,12 @@ export function HomeView() {
               key={category.title}
               type="button"
               onClick={() => openCategory(category.query)}
-              className={`group relative aspect-[1.35] overflow-hidden rounded-xl border border-white/10 bg-gradient-to-br ${category.color} p-4 text-left shadow-lg transition hover:-translate-y-0.5 hover:shadow-xl`}
+              className={`group relative aspect-[1.45] overflow-hidden rounded-xl border border-white/[0.08] bg-gradient-to-br ${category.color} p-4 text-left shadow-lg transition hover:-translate-y-0.5 hover:border-white/20 hover:shadow-xl`}
             >
-              <span className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-white/15 blur-xl transition group-hover:scale-110" />
+              <span className="absolute -right-8 -top-8 h-24 w-24 rounded-full bg-white/[0.07] blur-2xl transition group-hover:scale-125" />
               <span className="relative z-10 flex h-full flex-col justify-end">
                 <span className="text-sm font-semibold text-white">{category.title}</span>
-                <span className="mt-1 text-[11px] text-white/65">{category.subtitle}</span>
+                <span className="mt-1 text-[11px] text-white/50">{category.subtitle}</span>
               </span>
             </button>
           ))}
