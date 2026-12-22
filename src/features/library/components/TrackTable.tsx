@@ -1,9 +1,10 @@
 import { useState } from "react";
+import { addTrack, TRACKS } from "../../../data/tracks";
 import type { LibraryRow } from "../hooks/useOnlineLibrary";
 import { downloadTrack } from "../../../lib/downloader";
 import { remoteResultToTrack } from "../../../lib/remoteTrack";
 import { usePlayer } from "../../../state/player";
-import { DownloadIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
+import { DownloadIcon, PauseIcon, PlayIcon, ShuffleIcon } from "../../../components/Icons";
 
 type Props = {
   rows: LibraryRow[];
@@ -47,14 +48,62 @@ export function TrackTable({
     }
   }
 
+  function enqueueAndPlay(shuffle: boolean) {
+    if (!rows.length) return;
+    const indices: number[] = [];
+    for (const row of rows) {
+      if ("track" in row && row.track) {
+        const idx = TRACKS.findIndex((item) => item.id === row.id);
+        if (idx >= 0) indices.push(idx);
+      } else if ("result" in row && row.result) {
+        const track = remoteResultToTrack(row.result);
+        const existing = TRACKS.findIndex((item) => item.id === track.id);
+        indices.push(existing >= 0 ? existing : addTrack(track));
+      }
+    }
+    if (!indices.length) return;
+    dispatch({ type: "setPlayMode", mode: shuffle ? "shuffle" : "repeat-all" });
+    const targetIndex = shuffle
+      ? indices[Math.floor(Math.random() * indices.length)]
+      : indices[0];
+    dispatch({ type: "selectTrack", index: targetIndex, autoPlay: true });
+    dispatch({ type: "setView", view: "flow" });
+  }
+
   return (
-    <div className="mt-4 overflow-hidden rounded-xl border border-white/10 bg-white/[0.045] backdrop-blur-xl">
-      <div className="hidden grid-cols-[36px_minmax(0,1fr)_120px_80px] items-center gap-4 border-b border-white/[0.08] px-4 py-3 text-[11px] uppercase tracking-[0.12em] text-white/35 md:grid">
-        <span>#</span>
-        <span>歌曲名</span>
-        <span>专辑</span>
-        <span className="text-right">时长</span>
-      </div>
+    <div className="mt-4">
+      {rows.length ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => enqueueAndPlay(false)}
+              className="inline-flex items-center gap-2 rounded-full accent-bg px-4 py-2 text-xs font-semibold text-white shadow-md transition hover:brightness-110 active:scale-95"
+            >
+              <PlayIcon className="h-3.5 w-3.5" />
+              <span>全部播放</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => enqueueAndPlay(true)}
+              className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.08] px-4 py-2 text-xs font-medium text-white/90 transition hover:bg-white/[0.14] hover:text-white active:scale-95"
+            >
+              <ShuffleIcon className="h-3.5 w-3.5" />
+              <span>随机播放</span>
+            </button>
+          </div>
+          <span className="text-xs tabular-nums text-white/40">共 {rows.length} 首</span>
+        </div>
+      ) : null}
+
+      <div className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.045] backdrop-blur-xl">
+        <div className="hidden grid-cols-[36px_minmax(0,1fr)_120px_48px_32px] items-center gap-4 border-b border-white/[0.08] px-4 py-3 text-[11px] uppercase tracking-[0.12em] text-white/35 md:grid">
+          <span>#</span>
+          <span>歌曲名</span>
+          <span>专辑</span>
+          <span className="text-right">时长</span>
+          <span className="sr-only">下载</span>
+        </div>
       {rows.length ? (
         rows.map((row, index) => {
           const isCurrent = row.id === currentTrack.id;
@@ -177,6 +226,7 @@ export function TrackTable({
           </span>
         </div>
       )}
+      </div>
     </div>
   );
 }

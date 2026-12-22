@@ -119,6 +119,7 @@ export type PlayerAction =
   | { type: "nextTrack"; autoPlay?: boolean; fromEnded?: boolean }
   | { type: "prevTrack"; autoPlay?: boolean }
   | { type: "cyclePlayMode" }
+  | { type: "setPlayMode"; mode: PlayMode }
   | { type: "retryTrack"; refreshSource?: boolean }
   | { type: "togglePlay" }
   | { type: "toggleLike" }

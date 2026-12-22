@@ -255,6 +255,8 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
       const nextMode = PLAY_MODE_ORDER[(currentIdx + 1) % PLAY_MODE_ORDER.length];
       return { ...state, playMode: nextMode };
     }
+    case "setPlayMode":
+      return { ...state, playMode: action.mode };
     case "retryTrack":
       return {
         ...state,
