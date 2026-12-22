@@ -1,7 +1,7 @@
 import { useState } from "react";
 import packageJson from "../../../../package.json";
-import appIcon from "../../../../src-tauri/icons/icon.png";
 import { Panel } from "../../../components/common/Panel";
+import { getAppIconSrc, useAppearance } from "../../../lib/appearance";
 import { isTauriRuntime, request } from "../../../lib/http";
 import { usePlayer } from "../../../state/player";
 
@@ -43,6 +43,8 @@ function detectPlatformLabel(): string {
 
 export function AboutPanel() {
   const { dispatch } = usePlayer();
+  const appearance = useAppearance();
+  const appIcon = getAppIconSrc(appearance.appIcon);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
 
   const details = [

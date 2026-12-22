@@ -1,11 +1,11 @@
-import { useState } from "react";
 import { Panel } from "../../../components/common/Panel";
 import {
   ACCENT_SWATCHES,
+  APP_ICON_PRESETS,
   DEFAULT_APPEARANCE,
   SURFACE_PRESETS,
-  loadAppearance,
   saveAppearance,
+  useAppearance,
   type AppearanceSettings,
   type LyricScale,
 } from "../../../lib/appearance";
@@ -19,16 +19,13 @@ const LYRIC_SCALES: Array<{ id: LyricScale; label: string }> = [
 
 export function AppearancePanel() {
   const { dispatch } = usePlayer();
-  const [settings, setSettings] = useState<AppearanceSettings>(() => loadAppearance());
+  const settings = useAppearance();
 
   function update(patch: Partial<AppearanceSettings>) {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    saveAppearance(next);
+    saveAppearance({ ...settings, ...patch });
   }
 
   function reset() {
-    setSettings(DEFAULT_APPEARANCE);
     saveAppearance(DEFAULT_APPEARANCE);
     dispatch({ type: "showToast", message: "已恢复默认外观设置" });
   }
@@ -38,7 +35,7 @@ export function AppearancePanel() {
       <div className="flex items-end justify-between gap-3">
         <div>
           <div className="text-sm font-medium text-white">外观与显示</div>
-          <div className="mt-1 text-xs text-white/45">自定义深色基调、主题强调色、液态背景与歌词字号</div>
+          <div className="mt-1 text-xs text-white/45">切换水墨/深色主题、应用图标风格、主题色与歌词字号</div>
         </div>
         <button
           type="button"
@@ -51,7 +48,44 @@ export function AppearancePanel() {
 
       <div className="mt-5 space-y-5">
         <div>
-          <div className="text-xs text-white/60">背景基调</div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-white/60">应用图标风格</span>
+            <span className="text-[10px] text-white/35">实时切换应用内图标与标签页图标</span>
+          </div>
+          <div className="mt-2.5 grid grid-cols-3 gap-2.5">
+            {APP_ICON_PRESETS.map((item) => {
+              const active = settings.appIcon === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    update({ appIcon: item.id });
+                    dispatch({ type: "showToast", message: `已切换为「${item.label}」图标` });
+                  }}
+                  className={`flex flex-col items-center gap-2 rounded-xl border p-3 text-center transition ${
+                    active
+                      ? "border-[var(--accent-dynamic)] bg-white/[0.1]"
+                      : "border-white/10 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <img
+                    src={item.src}
+                    alt={item.label}
+                    className="h-12 w-12 rounded-xl border border-black/10 object-cover shadow-md"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-white">{item.label}</div>
+                    <div className="mt-0.5 text-[10px] text-white/40">{item.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="border-t border-white/[0.07] pt-4">
+          <div className="text-xs text-white/60">主题配色</div>
           <div className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             {SURFACE_PRESETS.map((item) => {
               const active = settings.surface === item.id;
@@ -67,7 +101,7 @@ export function AppearancePanel() {
                   }`}
                 >
                   <span
-                    className="h-6 w-6 shrink-0 rounded-lg border border-white/20"
+                    className="h-6 w-6 shrink-0 rounded-lg border border-black/20 ring-1 ring-white/20"
                     style={{ backgroundColor: item.bg }}
                   />
                   <span className="min-w-0">
@@ -120,7 +154,7 @@ export function AppearancePanel() {
                   }`}
                 >
                   <span
-                    className="h-3 w-3 rounded-full ring-1 ring-white/25"
+                    className="h-3 w-3 rounded-full ring-1 ring-black/15"
                     style={{ backgroundColor: swatch.color }}
                   />
                   <span>{swatch.name}</span>

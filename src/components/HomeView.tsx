@@ -40,7 +40,7 @@ export function HomeView() {
   return (
     <section className="h-full overflow-y-auto px-4 pb-40 pt-[calc(env(safe-area-inset-top,0px)+68px)] md:px-10 md:pb-28 md:pt-20">
       <div className="mx-auto max-w-6xl">
-        <div className="relative overflow-hidden rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#231822] via-[#17171f] to-[#111116] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.36)] md:p-8">
+        <div className="ink-keep-light relative overflow-hidden rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#231822] via-[#17171f] to-[#111116] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.22)] md:p-8">
           <div className="relative z-10 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
             <div className="max-w-lg">
               <div className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-white/45">
@@ -204,7 +204,7 @@ export function HomeView() {
               key={category.title}
               type="button"
               onClick={() => openCategory(category.query)}
-              className={`group relative aspect-[1.45] overflow-hidden rounded-xl border border-white/[0.08] bg-gradient-to-br ${category.color} p-4 text-left shadow-lg transition hover:-translate-y-0.5 hover:border-white/20 hover:shadow-xl`}
+              className={`ink-keep-light group relative aspect-[1.45] overflow-hidden rounded-xl border border-white/[0.08] bg-gradient-to-br ${category.color} p-4 text-left shadow-lg transition hover:-translate-y-0.5 hover:border-white/20 hover:shadow-xl`}
             >
               <span className="absolute -right-8 -top-8 h-24 w-24 rounded-full bg-white/[0.07] blur-2xl transition group-hover:scale-125" />
               <span className="relative z-10 flex h-full flex-col justify-end">

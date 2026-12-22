@@ -776,6 +776,135 @@ html[data-reduced-motion="on"] *::after {
   zoom: var(--lyric-scale, 1);
 }
 
+/* ===== 宣纸水墨浅色主题（ink-light）===== */
+html[data-theme="ink-light"] {
+  --text-primary: #1a1a1d;
+  --text-secondary: rgba(26, 26, 29, 0.62);
+  --text-tertiary: rgba(26, 26, 29, 0.38);
+  --border-subtle: rgba(26, 26, 29, 0.11);
+  color-scheme: light;
+}
+
+html[data-theme="ink-light"] body {
+  background:
+    radial-gradient(ellipse 75% 45% at 50% -10%, color-mix(in srgb, var(--accent-dynamic) 9%, transparent), transparent 72%),
+    var(--bg-base);
+}
+
+html[data-theme="ink-light"] .desktop-sidebar {
+  border-color: rgba(26, 26, 29, 0.1);
+  background:
+    radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--accent-dynamic) 10%, transparent), transparent 55%),
+    var(--sidebar-bg);
+}
+
+html[data-theme="ink-light"] .sidebar-nav-active {
+  background: color-mix(in srgb, var(--accent-dynamic) 14%, rgba(26, 26, 29, 0.06));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+html[data-theme="ink-light"] .mobile-tab-bar,
+html[data-theme="ink-light"] .floating-bar,
+html[data-theme="ink-light"] .queue-drawer,
+html[data-theme="ink-light"] .platform-drawer,
+html[data-theme="ink-light"] .eq-panel,
+html[data-theme="ink-light"] .global-search-field,
+html[data-theme="ink-light"] .global-search-results {
+  border-color: rgba(26, 26, 29, 0.12);
+  background: rgba(246, 243, 236, 0.9);
+  box-shadow: 0 14px 36px rgba(26, 26, 29, 0.1);
+}
+
+html[data-theme="ink-light"] .source-badge {
+  border-color: rgba(26, 26, 29, 0.14);
+  background: rgba(26, 26, 29, 0.06);
+  color: rgba(26, 26, 29, 0.72);
+}
+
+html[data-theme="ink-light"] .progress-track {
+  background: rgba(26, 26, 29, 0.14);
+}
+
+html[data-theme="ink-light"] .progress-fill {
+  background: #1a1a1d;
+}
+
+html[data-theme="ink-light"] input[type="range"]::-webkit-slider-runnable-track {
+  background: rgba(26, 26, 29, 0.16);
+}
+
+html[data-theme="ink-light"] input[type="range"]::-webkit-slider-thumb {
+  background: #1a1a1d;
+}
+
+/* 宣纸水墨下将非全屏播放页的白色文字与半透明白底转为浓墨与淡墨线 */
+html[data-theme="ink-light"] :not(#view-flow):not(#view-flow *):not(.ink-keep-dark):not(.ink-keep-dark *) {
+  --tw-border-opacity: 1;
+}
+
+html[data-theme="ink-light"] .desktop-sidebar [class*="text-white"],
+html[data-theme="ink-light"] .mobile-tab-bar [class*="text-white"],
+html[data-theme="ink-light"] .floating-bar [class*="text-white"],
+html[data-theme="ink-light"] .global-search [class*="text-white"],
+html[data-theme="ink-light"] .queue-drawer [class*="text-white"],
+html[data-theme="ink-light"] .platform-drawer [class*="text-white"],
+html[data-theme="ink-light"] .eq-panel [class*="text-white"],
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) [class*="text-white"]:not(.ink-keep-light):not(.ink-keep-light *) {
+  color: #1c1c20;
+}
+
+html[data-theme="ink-light"] .desktop-sidebar [class*="text-white/4"],
+html[data-theme="ink-light"] .desktop-sidebar [class*="text-white/5"],
+html[data-theme="ink-light"] .floating-bar [class*="text-white/4"],
+html[data-theme="ink-light"] .floating-bar [class*="text-white/5"],
+html[data-theme="ink-light"] .global-search [class*="text-white/4"],
+html[data-theme="ink-light"] .queue-drawer [class*="text-white/4"],
+html[data-theme="ink-light"] .platform-drawer [class*="text-white/4"],
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) [class*="text-white/4"]:not(.ink-keep-light):not(.ink-keep-light *),
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) [class*="text-white/5"]:not(.ink-keep-light):not(.ink-keep-light *) {
+  color: rgba(26, 26, 29, 0.56);
+}
+
+html[data-theme="ink-light"] .desktop-sidebar [class*="text-white/3"],
+html[data-theme="ink-light"] .global-search [class*="text-white/3"],
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) [class*="text-white/3"]:not(.ink-keep-light):not(.ink-keep-light *) {
+  color: rgba(26, 26, 29, 0.4);
+}
+
+html[data-theme="ink-light"] .desktop-sidebar [class*="bg-white/"],
+html[data-theme="ink-light"] .floating-bar [class*="bg-white/"],
+html[data-theme="ink-light"] .global-search [class*="bg-white/"],
+html[data-theme="ink-light"] .queue-drawer [class*="bg-white/"],
+html[data-theme="ink-light"] .platform-drawer [class*="bg-white/"],
+html[data-theme="ink-light"] .eq-panel [class*="bg-white/"],
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) [class*="bg-white/"]:not(.ink-keep-light):not(.ink-keep-light *) {
+  background-color: rgba(26, 26, 29, 0.055);
+}
+
+html[data-theme="ink-light"] .desktop-sidebar [class*="border-white"],
+html[data-theme="ink-light"] .floating-bar [class*="border-white"],
+html[data-theme="ink-light"] .global-search [class*="border-white"],
+html[data-theme="ink-light"] .queue-drawer [class*="border-white"],
+html[data-theme="ink-light"] .platform-drawer [class*="border-white"],
+html[data-theme="ink-light"] .eq-panel [class*="border-white"],
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) [class*="border-white"]:not(.ink-keep-light):not(.ink-keep-light *) {
+  border-color: rgba(26, 26, 29, 0.11);
+}
+
+html[data-theme="ink-light"] .floating-bar .bg-white,
+html[data-theme="ink-light"] main > .view-transition > section:not(#view-flow) button.bg-white {
+  background-color: #1c1c20;
+  color: #f6f4ef;
+}
+
+html[data-theme="ink-light"] input::placeholder {
+  color: rgba(26, 26, 29, 0.38);
+}
+
+html[data-theme="ink-light"] ::-webkit-scrollbar-thumb {
+  background: rgba(26, 26, 29, 0.18);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -1,4 +1,4 @@
-import appIcon from "../../src-tauri/icons/icon.png";
+import { getAppIconSrc, useAppearance } from "../lib/appearance";
 import { usePlayer } from "../state/player";
 import { FlowIcon, HomeIcon, LibraryIcon, ListIcon, SearchIcon, SettingsIcon } from "./Icons";
 import type { View } from "../types";
@@ -24,6 +24,8 @@ const mobileTabItems: Array<{ view: View; label: string; icon: typeof FlowIcon }
 
 export function Sidebar() {
   const { state, dispatch } = usePlayer();
+  const appearance = useAppearance();
+  const appIcon = getAppIconSrc(appearance.appIcon);
 
   function renderNavButton({ view, label, icon: Icon }: { view: View; label: string; icon: typeof FlowIcon }) {
     const active = state.view === view;
