@@ -127,7 +127,7 @@ export function SourceManager() {
         <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <div className="text-sm font-medium text-white">添加音源</div>
-            <div className="mt-1 text-xs text-white/45">支持本地单曲、音乐目录、远端地址和脚本</div>
+            <div className="mt-1 text-xs text-white/45">打包版不内置音源，支持导入本地单曲、音乐目录、远端地址和脚本</div>
           </div>
           <span className="font-mono text-[10px] text-white/30">SOURCE / RESOLVER</span>
         </div>

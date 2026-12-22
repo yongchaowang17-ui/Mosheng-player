@@ -1,54 +1,7 @@
 import type { SourceConfig } from "../types";
 
-export const BUILTIN_SOURCE_SCRIPTS: SourceConfig[] = [
-  {
-    id: "script-official",
-    name: "Free listen · 官方直连",
-    kind: "script",
-    endpoint: "/sources/official.js",
-    scriptUrl: "/sources/official.js",
-    detail: "v1.1.2 · 官方直连音源",
-    enabled: true,
-    priority: 130,
-  },
-  {
-    id: "script-jiexiang",
-    name: "杰翔聚合音源",
-    kind: "script",
-    endpoint: "/sources/jiexiang.js",
-    scriptUrl: "/sources/jiexiang.js",
-    detail: "v2.4.8 · 聚合音源",
-    enabled: true,
-    priority: 128,
-  },
-  {
-    id: "script-wuming",
-    name: "無名音源",
-    kind: "script",
-    endpoint: "/sources/wuming.js",
-    scriptUrl: "/sources/wuming.js",
-    detail: "本地聚合音源",
-    enabled: true,
-    priority: 126,
-  },
-  {
-    id: "script-xinglan",
-    name: "星澜聚合音源",
-    kind: "script",
-    endpoint: "/sources/xinglan.js",
-    scriptUrl: "/sources/xinglan.js",
-    detail: "v4.0.2 · StellarWave",
-    enabled: true,
-    priority: 124,
-  },
-  {
-    id: "script-hei-music",
-    name: "Hei Music 聚合源",
-    kind: "script",
-    endpoint: "/sources/hei-music.js",
-    scriptUrl: "/sources/hei-music.js",
-    detail: "v2.2.1-fix · 聚合源",
-    enabled: true,
-    priority: 122,
-  },
-];
+/**
+ * Packaged builds intentionally ship with no built-in music sources.
+ * Users import LX-compatible scripts from Settings after installation.
+ */
+export const BUILTIN_SOURCE_SCRIPTS: SourceConfig[] = [];

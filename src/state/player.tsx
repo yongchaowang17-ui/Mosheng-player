@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { TRACKS } from "../data/tracks";
-import { BUILTIN_SOURCE_SCRIPTS } from "../data/sourceScripts";
 import { audioEngine, EQ_FREQUENCIES } from "../lib/audioEngine";
 import { EQ_PRESETS, REVERB_MODES, type ReverbMode } from "../lib/soundEffects";
 import {
@@ -45,6 +44,13 @@ const DEFAULT_SOUND: SoundState = {
 
 const SOUND_STORAGE_KEY = "mosheng.sound-settings.v1";
 const SOURCE_STORAGE_KEY = "mosheng.sources.v1";
+const LEGACY_BUILTIN_SOURCE_IDS = new Set([
+  "script-official",
+  "script-jiexiang",
+  "script-wuming",
+  "script-xinglan",
+  "script-hei-music",
+]);
 
 function loadSoundSettings(): SoundState {
   if (typeof window === "undefined") return DEFAULT_SOUND;
@@ -91,15 +97,16 @@ function loadSources(): SourceConfig[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(SOURCE_STORAGE_KEY);
-    const saved = raw ? (JSON.parse(raw) as SourceConfig[]) : [];
-    if (!saved.length) return BUILTIN_SOURCE_SCRIPTS;
-    const builtinIds = new Set(BUILTIN_SOURCE_SCRIPTS.map((source) => source.id));
-    return [
-      ...BUILTIN_SOURCE_SCRIPTS.filter((source) => !saved.some((item) => item.id === source.id)),
-      ...saved.filter((source) => !builtinIds.has(source.id) || source.id.startsWith("script-")),
-    ];
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((source): source is SourceConfig => {
+      if (!source || typeof source !== "object") return false;
+      const candidate = source as SourceConfig;
+      return !LEGACY_BUILTIN_SOURCE_IDS.has(candidate.id)
+        && !candidate.scriptUrl?.startsWith("/sources/");
+    });
   } catch {
-    return BUILTIN_SOURCE_SCRIPTS;
+    return [];
   }
 }
 

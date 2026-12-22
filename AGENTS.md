@@ -8,7 +8,7 @@
 - 应用壳与视图切换：`src/App.tsx`
 - 全局播放状态：`src/state/player.tsx`
 - Tauri 后端：`src-tauri/`
-- 音源脚本：`public/sources/`
+- 音源脚本：`plugins/`（独立于安装包，用户在设置中导入）
 
 ## 常用命令
 
@@ -31,7 +31,7 @@ pnpm tauri build
 - `src/data/sourceScripts.ts`：内置脚本配置。
 - `src/lib/lxSourceRuntime.ts`：加载、缓存、初始化 LX 音源脚本。
 - `src/lib/sourceResolver.ts`：按优先级解析本地、缓存、远端和脚本音源。
-- `public/sources/*.js`：实际脚本文件。
+- `plugins/*.js`：独立音源脚本文件，不进入前端 `dist/` 或安装包。
 
 同源/本地脚本在 Tauri 中必须走 Webview 原生 `fetch`；远程 HTTP 资源走 `@tauri-apps/plugin-http`。Tauri HTTP scope 位于 `src-tauri/capabilities/default.json`，包含 `http://*` 和 `https://*`。
 
