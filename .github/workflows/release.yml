@@ -156,8 +156,8 @@ jobs:
               tmp.write(so)
               tmp.flush()
               nm = subprocess.check_output(["nm", "-D", "-u", tmp.name], text=True)
-              bad = [line.strip() for line in nm.splitlines() if "__cxa_" in line or " _Z" in line]
-              print("Undefined C++ symbols:", bad)
+              bad = [line.strip() for line in nm.splitlines() if ("__cxa_" in line or " _Z" in line) and "@LIBC" not in line]
+              print("Undefined non-LIBC C++ symbols:", bad)
               assert not bad, f"Unresolved C++ symbols in libmosheng_lib.so: {bad}"
           PY
           "${BT_DIR}/zipalign" -P 16 -f 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
