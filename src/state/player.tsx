@@ -8,7 +8,7 @@ import {
   type Dispatch,
   type ReactNode,
 } from "react";
-import { TRACKS } from "../data/tracks";
+import { persistTracks, TRACKS } from "../data/tracks";
 import { isTauriRuntime, request as httpRequest } from "../lib/http";
 import { addListeningSeconds, incrementListeningPlays } from "../lib/listeningStats";
 import { loadPreferredQuality } from "../lib/playbackPrefs";
@@ -128,22 +128,28 @@ function loadSources(): SourceConfig[] {
 }
 
 function loadLibrary() {
-  if (typeof window === "undefined") return { playHistory: [], favorites: [], customLists: [] };
+  if (typeof window === "undefined") {
+    return { playHistory: [], favorites: [], customLists: [], currentTrackId: null as string | null };
+  }
   try {
     const raw = window.localStorage.getItem("mosheng.library.v1");
-    if (!raw) return { playHistory: [], favorites: [], customLists: [] };
+    if (!raw) {
+      return { playHistory: [], favorites: [], customLists: [], currentTrackId: null as string | null };
+    }
     const saved = JSON.parse(raw) as {
       playHistory?: string[];
       favorites?: string[];
       customLists?: PlayerState["customLists"];
+      currentTrackId?: string | null;
     };
     return {
       playHistory: Array.isArray(saved.playHistory) ? saved.playHistory : [],
       favorites: Array.isArray(saved.favorites) ? saved.favorites : [],
       customLists: Array.isArray(saved.customLists) ? saved.customLists : [],
+      currentTrackId: typeof saved.currentTrackId === "string" ? saved.currentTrackId : null,
     };
   } catch {
-    return { playHistory: [], favorites: [], customLists: [] };
+    return { playHistory: [], favorites: [], customLists: [], currentTrackId: null as string | null };
   }
 }
 
@@ -161,12 +167,16 @@ function loadPlayMode(): PlayMode {
 }
 
 const initialLibrary = loadLibrary();
-const initialTrack = TRACKS[0];
+const restoredIndex = initialLibrary.currentTrackId
+  ? TRACKS.findIndex((track) => track.id === initialLibrary.currentTrackId)
+  : -1;
+const initialIndex = restoredIndex >= 0 ? restoredIndex : 0;
+const initialTrack = TRACKS[initialIndex];
 
 const initialState: PlayerState = {
   view: "home",
   previousView: "home",
-  currentIndex: 0,
+  currentIndex: initialIndex,
   isPlaying: false,
   isLiked: initialTrack ? initialLibrary.favorites.includes(initialTrack.id) : false,
   playMode: loadPlayMode(),
@@ -183,7 +193,9 @@ const initialState: PlayerState = {
   activePlatform: "wy",
   selectedArtist: null,
   sources: loadSources(),
-  ...initialLibrary,
+  playHistory: initialLibrary.playHistory,
+  favorites: initialLibrary.favorites,
+  customLists: initialLibrary.customLists,
   sound: loadSoundSettings(),
   toast: null,
 };
@@ -913,12 +925,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           playHistory: state.playHistory,
           favorites: state.favorites,
           customLists: state.customLists,
+          currentTrackId: currentTrack.id,
         }),
       );
+      const pinnedIds = new Set<string>([
+        currentTrack.id,
+        ...state.favorites,
+        ...state.playHistory,
+        ...state.customLists.flatMap((list) => list.trackIds),
+      ]);
+      persistTracks(pinnedIds);
     } catch {
       // Storage can be unavailable in private or restricted webviews.
     }
-  }, [state.sound, state.sources, state.playHistory, state.favorites, state.customLists, state.playMode]);
+  }, [state.sound, state.sources, state.playHistory, state.favorites, state.customLists, state.playMode, currentTrack.id]);
 
   const value = useMemo(() => {
     const query = state.query.trim().toLowerCase();

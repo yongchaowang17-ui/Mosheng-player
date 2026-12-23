@@ -1,6 +1,9 @@
 import type { Track } from "../types";
 
-export const TRACKS: Track[] = [
+const TRACKS_STORAGE_KEY = "mosheng.tracks.v1";
+const MAX_PERSISTED_TRACKS = 800;
+
+const BUILTIN_TRACKS: Track[] = [
   {
     id: "sea-sky",
     audioUrl: "/audio/track-1.mp3",
@@ -75,9 +78,87 @@ export const TRACKS: Track[] = [
   },
 ];
 
+const BUILTIN_TRACK_IDS = new Set(BUILTIN_TRACKS.map((track) => track.id));
+
+function sanitizeTrackForStorage(track: Track): Track {
+  // 剔除大体积歌词文本缓存，保留全部播放与展示必需元数据
+  const {
+    lyricsLrc: _lrc,
+    lyricsTranslation: _trans,
+    lyricsRomanization: _roma,
+    lyricsAwlrc: _awlrc,
+    ...rest
+  } = track;
+  return {
+    ...rest,
+    lyrics: Array.isArray(rest.lyrics) ? rest.lyrics.slice(0, 6) : [],
+  };
+}
+
+function loadPersistedTracks(): Track[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(TRACKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is Track => {
+      if (!item || typeof item !== "object") return false;
+      const candidate = item as Partial<Track>;
+      return (
+        typeof candidate.id === "string" &&
+        candidate.id.length > 0 &&
+        !BUILTIN_TRACK_IDS.has(candidate.id) &&
+        typeof candidate.title === "string"
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+export const TRACKS: Track[] = [...BUILTIN_TRACKS, ...loadPersistedTracks()];
+
+export function persistTracks(pinnedIds?: Iterable<string>): void {
+  if (typeof window === "undefined") return;
+  const pinned = new Set<string>(pinnedIds ?? []);
+  const customTracks = TRACKS.filter((track) => !BUILTIN_TRACK_IDS.has(track.id)).map(
+    sanitizeTrackForStorage,
+  );
+
+  // 超出容量上限时优先保留收藏、歌单、播放记录与当前曲目，绝不丢歌单
+  let toSave = customTracks;
+  if (customTracks.length > MAX_PERSISTED_TRACKS) {
+    const keptPinned = customTracks.filter((track) => pinned.has(track.id));
+    const others = customTracks.filter((track) => !pinned.has(track.id));
+    const remainingBudget = Math.max(0, MAX_PERSISTED_TRACKS - keptPinned.length);
+    toSave = [...keptPinned, ...others.slice(-remainingBudget)];
+  }
+
+  try {
+    window.localStorage.setItem(TRACKS_STORAGE_KEY, JSON.stringify(toSave));
+  } catch {
+    // 存储空间紧张时仅保留核心收藏与最近曲目再试一次
+    try {
+      const compact = toSave.filter((track) => pinned.has(track.id)).slice(-300);
+      window.localStorage.setItem(TRACKS_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // 忽略私密模式等不可写环境
+    }
+  }
+}
+
 export function addTrack(track: Track): number {
   const existing = TRACKS.findIndex((item) => item.id === track.id);
-  if (existing >= 0) return existing;
+  if (existing >= 0) {
+    // 若新曲目补全了封面或 musicInfo，同步更新并落盘
+    if (!BUILTIN_TRACK_IDS.has(track.id)) {
+      TRACKS[existing] = { ...TRACKS[existing], ...track };
+      persistTracks();
+    }
+    return existing;
+  }
   TRACKS.push(track);
+  persistTracks();
   return TRACKS.length - 1;
 }
