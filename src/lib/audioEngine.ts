@@ -332,7 +332,11 @@ class BrowserAudioEngine {
     return this.media;
   }
 
-  async load(url: string, crossOrigin: "anonymous" | null = null): Promise<void> {
+  async load(
+    url: string,
+    crossOrigin: "anonymous" | null = null,
+    _autoPlay = false,
+  ): Promise<void> {
     if (!this.context) this.createGraph();
     if (!this.context) throw new Error("Web Audio 不可用");
 
@@ -595,7 +599,11 @@ class TauriAudioEngine {
 
   async ensureStarted(): Promise<void> {}
 
-  async load(url: string, _crossOrigin: "anonymous" | null = null): Promise<void> {
+  async load(
+    url: string,
+    _crossOrigin: "anonymous" | null = null,
+    autoPlay = false,
+  ): Promise<void> {
     const absoluteUrl = new URL(url, window.location.href).href;
     this.status = "loading";
     this.emit({ type: "source", url: absoluteUrl });
@@ -603,7 +611,7 @@ class TauriAudioEngine {
     if (isPageResource(absoluteUrl)) {
       const assetPath = new URL(absoluteUrl).pathname;
       try {
-        await invoke("player_load_asset", { path: assetPath });
+        await invoke("player_load_asset", { path: assetPath, autoPlay });
         return;
       } catch {
         // 开发模式下 Vite 资源未打入二进制包，回退到 fetch + player_load_bytes
@@ -614,10 +622,14 @@ class TauriAudioEngine {
       if (!response.ok) throw new Error(`本地音频资源读取失败: ${response.status}`);
       const bytes = new Uint8Array(await response.arrayBuffer());
       await invoke("player_load_bytes", bytes);
+      if (autoPlay) {
+        await invoke("player_play");
+      }
       return;
     }
     await invoke("player_load", {
       source: { kind: "url", url: absoluteUrl, headers: {} },
+      autoPlay,
     });
   }
 

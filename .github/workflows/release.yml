@@ -114,6 +114,9 @@ jobs:
         run: |
           pnpm tauri android init --ci
           pnpm tauri icon src-tauri/icons/icon.png
+          cp src-tauri/android-overrides/AndroidManifest.xml src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          cp src-tauri/android-overrides/MainActivity.kt src-tauri/gen/android/app/src/main/java/com/mosheng/desktop/MainActivity.kt
+          cp src-tauri/android-overrides/MediaPlaybackService.kt src-tauri/gen/android/app/src/main/java/com/mosheng/desktop/MediaPlaybackService.kt
 
       - name: Build Android release APK
         env:

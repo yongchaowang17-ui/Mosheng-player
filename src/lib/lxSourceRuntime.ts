@@ -278,8 +278,8 @@ export class LxSourceRuntime {
         callback: (error: Error | null, response?: LxResponse | null, body?: unknown) => void,
       ) {
         const controller = new AbortController();
-        const timeout = options.response_timeout ?? options.timeout ?? 60_000;
-        const timer = window.setTimeout(() => controller.abort(), Math.min(timeout, 60_000));
+        const timeout = options.response_timeout ?? options.timeout ?? 15_000;
+        const timer = window.setTimeout(() => controller.abort(), Math.min(timeout, 30_000));
         void httpRequest(url, {
           method: (options.method ?? "get").toUpperCase(),
           headers: options.headers,

@@ -165,7 +165,7 @@ impl PlayerError {
 }
 
 pub trait AudioPlayer: Send + Sync {
-    fn load(&self, source: AudioSource) -> Result<(), PlayerError>;
+    fn load(&self, source: AudioSource, auto_play: bool) -> Result<(), PlayerError>;
     fn play(&self) -> Result<(), PlayerError>;
     fn pause(&self) -> Result<(), PlayerError>;
     fn seek(&self, position_ms: u64) -> Result<(), PlayerError>;

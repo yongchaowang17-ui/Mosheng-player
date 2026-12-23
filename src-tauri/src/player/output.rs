@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::StreamConfig;
@@ -358,6 +358,11 @@ impl PcmBuffer {
     }
 }
 
+enum StreamCommand {
+    Play,
+    Pause,
+}
+
 pub struct PcmOutput {
     buffer: Arc<Mutex<PcmBuffer>>,
     playing: Arc<AtomicBool>,
@@ -366,6 +371,7 @@ pub struct PcmOutput {
     effects: Arc<Mutex<EffectState>>,
     stream_ready: AtomicBool,
     init_lock: Mutex<()>,
+    stream_tx: Mutex<Option<mpsc::Sender<StreamCommand>>>,
 }
 
 impl PcmOutput {
@@ -378,6 +384,7 @@ impl PcmOutput {
             effects: Arc::new(Mutex::new(EffectState::new(48_000))),
             stream_ready: AtomicBool::new(false),
             init_lock: Mutex::new(()),
+            stream_tx: Mutex::new(None),
         })
     }
 
@@ -393,120 +400,169 @@ impl PcmOutput {
             return Ok(());
         }
 
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| PlayerError::Output("没有可用的音频输出设备".into()))?;
+        let (cmd_tx, cmd_rx) = mpsc::channel::<StreamCommand>();
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), PlayerError>>(1);
+        let buffer = Arc::clone(&self.buffer);
+        let playing = Arc::clone(&self.playing);
+        let volume = Arc::clone(&self.volume);
+        let rate = Arc::clone(&self.rate);
+        let effects = Arc::clone(&self.effects);
 
-        let supported = match device.default_output_config() {
-            Ok(config) => config,
-            Err(_) => device
-                .supported_output_configs()
-                .map_err(|error| PlayerError::Output(error.to_string()))?
-                .find(|config| {
-                    matches!(
-                        config.sample_format(),
-                        cpal::SampleFormat::F32
-                            | cpal::SampleFormat::I16
-                            | cpal::SampleFormat::U16
-                    )
-                })
-                .ok_or_else(|| PlayerError::Output("音频设备没有可用的输出格式".into()))?
-                .with_max_sample_rate(),
-        };
+        std::thread::Builder::new()
+            .name("mosheng-audio-stream".into())
+            .spawn(move || {
+                let build_result = (|| -> Result<cpal::Stream, PlayerError> {
+                    let host = cpal::default_host();
+                    let device = host
+                        .default_output_device()
+                        .ok_or_else(|| PlayerError::Output("没有可用的音频输出设备".into()))?;
 
-        let sample_format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let output_rate = config.sample_rate.0.max(1);
-        let output_channels = config.channels.max(1);
+                    let supported = match device.default_output_config() {
+                        Ok(config) => config,
+                        Err(_) => device
+                            .supported_output_configs()
+                            .map_err(|error| PlayerError::Output(error.to_string()))?
+                            .find(|config| {
+                                matches!(
+                                    config.sample_format(),
+                                    cpal::SampleFormat::F32
+                                        | cpal::SampleFormat::I16
+                                        | cpal::SampleFormat::U16
+                                )
+                            })
+                            .ok_or_else(|| PlayerError::Output("音频设备没有可用的输出格式".into()))?
+                            .with_max_sample_rate(),
+                    };
 
-        if let Ok(mut effects) = self.effects.lock() {
-            effects.update_sample_rate(output_rate);
-        }
+                    let sample_format = supported.sample_format();
+                    let config: StreamConfig = supported.into();
+                    let output_rate = config.sample_rate.0.max(1);
+                    let output_channels = config.channels.max(1);
 
-        let callback_state = OutputCallbackState {
-            buffer: Arc::clone(&self.buffer),
-            playing: Arc::clone(&self.playing),
-            volume: Arc::clone(&self.volume),
-            rate: Arc::clone(&self.rate),
-            effects: Arc::clone(&self.effects),
-            output_rate,
-            output_channels,
-        };
+                    if let Ok(mut fx) = effects.lock() {
+                        fx.update_sample_rate(output_rate);
+                    }
 
-        let stream = match sample_format {
-            cpal::SampleFormat::F32 => device
-                .build_output_stream(
-                    &config,
-                    move |data: &mut [f32], _| {
-                        write_output(data, &callback_state);
-                    },
-                    |error| {
-                        tracing::error!(%error, "cpal output stream error");
-                    },
-                    None,
-                )
-                .map_err(|error| PlayerError::Output(error.to_string()))?,
-            cpal::SampleFormat::I16 => {
-                let mut scratch = Vec::new();
-                device
-                    .build_output_stream(
-                        &config,
-                        move |data: &mut [i16], _| {
-                            if scratch.len() != data.len() {
-                                scratch.resize(data.len(), 0.0);
+                    let callback_state = OutputCallbackState {
+                        buffer,
+                        playing,
+                        volume,
+                        rate,
+                        effects,
+                        output_rate,
+                        output_channels,
+                    };
+
+                    let stream = match sample_format {
+                        cpal::SampleFormat::F32 => device
+                            .build_output_stream(
+                                &config,
+                                move |data: &mut [f32], _| {
+                                    write_output(data, &callback_state);
+                                },
+                                |error| {
+                                    tracing::error!(%error, "cpal output stream error");
+                                },
+                                None,
+                            )
+                            .map_err(|error| PlayerError::Output(error.to_string()))?,
+                        cpal::SampleFormat::I16 => {
+                            let mut scratch = Vec::new();
+                            device
+                                .build_output_stream(
+                                    &config,
+                                    move |data: &mut [i16], _| {
+                                        if scratch.len() != data.len() {
+                                            scratch.resize(data.len(), 0.0);
+                                        }
+                                        write_output(&mut scratch, &callback_state);
+                                        for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
+                                            *dst = (src.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+                                        }
+                                    },
+                                    |error| {
+                                        tracing::error!(%error, "cpal output stream error");
+                                    },
+                                    None,
+                                )
+                                .map_err(|error| PlayerError::Output(error.to_string()))?
+                        }
+                        cpal::SampleFormat::U16 => {
+                            let mut scratch = Vec::new();
+                            device
+                                .build_output_stream(
+                                    &config,
+                                    move |data: &mut [u16], _| {
+                                        if scratch.len() != data.len() {
+                                            scratch.resize(data.len(), 0.0);
+                                        }
+                                        write_output(&mut scratch, &callback_state);
+                                        for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
+                                            *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5)
+                                                * f32::from(u16::MAX))
+                                                as u16;
+                                        }
+                                    },
+                                    |error| {
+                                        tracing::error!(%error, "cpal output stream error");
+                                    },
+                                    None,
+                                )
+                                .map_err(|error| PlayerError::Output(error.to_string()))?
+                        }
+                        other => {
+                            return Err(PlayerError::Output(format!(
+                                "不支持的音频采样格式: {:?}",
+                                other
+                            )));
+                        }
+                    };
+
+                    stream
+                        .play()
+                        .map_err(|error| PlayerError::Output(error.to_string()))?;
+                    Ok(stream)
+                })();
+
+                match build_result {
+                    Ok(stream) => {
+                        let _ = init_tx.send(Ok(()));
+                        // 暂停时真正调用 stream.pause() 释放硬件音频通路进入省电休眠，恢复播放时再 stream.play()
+                        while let Ok(cmd) = cmd_rx.recv() {
+                            match cmd {
+                                StreamCommand::Play => {
+                                    let _ = stream.play();
+                                }
+                                StreamCommand::Pause => {
+                                    let _ = stream.pause();
+                                }
                             }
-                            write_output(&mut scratch, &callback_state);
-                            for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
-                                *dst = (src.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
-                            }
-                        },
-                        |error| {
-                            tracing::error!(%error, "cpal output stream error");
-                        },
-                        None,
-                    )
-                    .map_err(|error| PlayerError::Output(error.to_string()))?
-            }
-            cpal::SampleFormat::U16 => {
-                let mut scratch = Vec::new();
-                device
-                    .build_output_stream(
-                        &config,
-                        move |data: &mut [u16], _| {
-                            if scratch.len() != data.len() {
-                                scratch.resize(data.len(), 0.0);
-                            }
-                            write_output(&mut scratch, &callback_state);
-                            for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
-                                *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * f32::from(u16::MAX))
-                                    as u16;
-                            }
-                        },
-                        |error| {
-                            tracing::error!(%error, "cpal output stream error");
-                        },
-                        None,
-                    )
-                    .map_err(|error| PlayerError::Output(error.to_string()))?
-            }
-            other => {
-                return Err(PlayerError::Output(format!(
-                    "不支持的音频采样格式: {:?}",
-                    other
-                )));
-            }
-        };
-
-        stream
-            .play()
+                        }
+                    }
+                    Err(error) => {
+                        let _ = init_tx.send(Err(error));
+                    }
+                }
+            })
             .map_err(|error| PlayerError::Output(error.to_string()))?;
-        // CPAL streams are intentionally process-lifetime objects and are not
-        // Send/Sync on every platform. The callback state is shared through
-        // Arc, so keep the stream alive for the application lifetime.
-        std::mem::forget(stream);
+
+        init_rx
+            .recv()
+            .map_err(|_| PlayerError::Output("音频线程初始化中止".into()))??;
+
+        if let Ok(mut tx) = self.stream_tx.lock() {
+            *tx = Some(cmd_tx);
+        }
         self.stream_ready.store(true, Ordering::Release);
         Ok(())
+    }
+
+    fn send_stream_command(&self, cmd: StreamCommand) {
+        if let Ok(guard) = self.stream_tx.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.send(cmd);
+            }
+        }
     }
 
     pub fn reset(&self, samples: Vec<f32>, channels: usize, source_rate: u32) {
@@ -531,14 +587,17 @@ impl PcmOutput {
             buffer.duration_ms = 0;
         }
         self.playing.store(false, Ordering::Release);
+        self.send_stream_command(StreamCommand::Pause);
     }
 
     pub fn play(&self) {
         self.playing.store(true, Ordering::Release);
+        self.send_stream_command(StreamCommand::Play);
     }
 
     pub fn pause(&self) {
         self.playing.store(false, Ordering::Release);
+        self.send_stream_command(StreamCommand::Pause);
     }
 
     pub fn seek_ms(&self, position_ms: u64) {

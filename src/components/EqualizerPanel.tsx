@@ -209,7 +209,7 @@ export function EqualizerPanel() {
               <Toggle
                 checked={sound.bypass}
                 onChange={() => dispatch({ type: "toggleBypass" })}
-                label="效果直通"
+                label="纯净原声"
                 compact
               />
             </div>

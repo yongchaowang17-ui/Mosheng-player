@@ -139,10 +139,15 @@ export type PlayerAction =
   | { type: "removeSource"; id: string }
   | { type: "toggleSource"; id: string }
   | { type: "toggleFavorite"; trackId: string }
-  | { type: "createList"; name: string }
+  | { type: "addFavorites"; trackIds: string[] }
+  | { type: "removeFavorites"; trackIds: string[] }
+  | { type: "removeHistoryTracks"; trackIds: string[] }
+  | { type: "createList"; name: string; initialTrackIds?: string[] }
   | { type: "removeList"; id: string }
   | { type: "addTrackToList"; listId: string; trackId: string }
+  | { type: "addTracksToList"; listId: string; trackIds: string[] }
   | { type: "removeTrackFromList"; listId: string; trackId: string }
+  | { type: "removeTracksFromList"; listId: string; trackIds: string[] }
   | { type: "setVolume"; volume: number }
   | { type: "toggleMute" }
   | { type: "toggleEq" }

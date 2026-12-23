@@ -250,8 +250,14 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let mut events = event_player.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok(event) = events.recv().await {
-                    let _ = app_handle.emit("player://event", &event);
+                loop {
+                    match events.recv().await {
+                        Ok(event) => {
+                            let _ = app_handle.emit("player://event", &event);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
             Ok(())

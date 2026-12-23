@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TRACKS } from "../../../data/tracks";
+import { downloadTrack } from "../../../lib/downloader";
 import { usePlayer } from "../../../state/player";
-import { HeartIcon, NextIcon, PauseIcon, PlayIcon, QueueIcon } from "../../../components/Icons";
+import { DownloadIcon, HeartIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
 import { Panel } from "../../../components/common/Panel";
+import type { Track } from "../../../types";
 
 export type CollectionTab = "history" | "favorites" | "lists";
 
@@ -24,9 +26,33 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
   const setCollection = (next: CollectionTab) => {
     setInternalCollection(next);
     onTabChange?.(next);
+    setSelectionMode(false);
+    setSelectedIds(new Set());
   };
+
   const [activeListId, setActiveListId] = useState<string | null>(state.customLists[0]?.id ?? null);
   const [newListName, setNewListName] = useState("");
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [batchDownloading, setBatchDownloading] = useState<{ current: number; total: number } | null>(null);
+  const [playlistModalTracks, setPlaylistModalTracks] = useState<Track[] | null>(null);
+  const [modalListName, setModalListName] = useState("");
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  // 确保 activeListId 始终指向有效歌单
+  useEffect(() => {
+    if (!state.customLists.length) {
+      if (activeListId !== null) setActiveListId(null);
+      return;
+    }
+    if (!activeListId || !state.customLists.some((list) => list.id === activeListId)) {
+      setActiveListId(state.customLists[0].id);
+    }
+  }, [state.customLists, activeListId]);
 
   const ids =
     collection === "history"
@@ -38,6 +64,164 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
     .map((id) => TRACKS.find((track) => track.id === id))
     .filter((track): track is (typeof TRACKS)[number] => Boolean(track));
   const currentTrack = TRACKS[state.currentIndex];
+
+  useEffect(() => {
+    const valid = new Set(tracks.map((item) => item.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [ids.length, collection, activeListId]);
+
+  const selectedTracks = tracks.filter((track) => selectedIds.has(track.id));
+
+  function clearLongPress() {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }
+
+  function handlePointerDownRow(event: React.PointerEvent, trackId: string) {
+    if (selectionMode || event.button !== 0) return;
+    longPressTriggeredRef.current = false;
+    clearLongPress();
+    longPressOriginRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      setSelectionMode(true);
+      setSelectedIds(new Set([trackId]));
+      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        try {
+          navigator.vibrate(18);
+        } catch {
+          // 忽略
+        }
+      }
+    }, 420);
+  }
+
+  function handlePointerMoveRow(event: React.PointerEvent) {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 10) {
+      clearLongPress();
+    }
+  }
+
+  function toggleSelected(trackId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackId)) next.delete(trackId);
+      else next.add(trackId);
+      return next;
+    });
+  }
+
+  function exitSelectionMode() {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }
+
+  function toggleSelectAll() {
+    if (selectedIds.size >= tracks.length && tracks.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(tracks.map((track) => track.id)));
+    }
+  }
+
+  function playTrack(track: Track) {
+    const index = TRACKS.findIndex((item) => item.id === track.id);
+    if (index < 0) return;
+    dispatch({ type: "selectTrack", index, autoPlay: true });
+    dispatch({ type: "setView", view: "flow" });
+  }
+
+  function handleDeleteTrackIds(targetIds: string[]) {
+    if (!targetIds.length) return;
+    if (collection === "favorites") {
+      dispatch({ type: "removeFavorites", trackIds: targetIds });
+      dispatch({ type: "showToast", message: `已从我喜欢移除 ${targetIds.length} 首歌曲` });
+    } else if (collection === "history") {
+      dispatch({ type: "removeHistoryTracks", trackIds: targetIds });
+      dispatch({ type: "showToast", message: `已删除 ${targetIds.length} 条播放记录` });
+    } else if (collection === "lists" && activeListId) {
+      dispatch({ type: "removeTracksFromList", listId: activeListId, trackIds: targetIds });
+      dispatch({ type: "showToast", message: `已从当前歌单移除 ${targetIds.length} 首歌曲` });
+    }
+  }
+
+  async function handleDownloadSingle(track: Track) {
+    if (downloadingId === track.id) return;
+    setDownloadingId(track.id);
+    dispatch({ type: "showToast", message: `正在下载：${track.title}…` });
+    try {
+      const result = await downloadTrack(track, state.sources);
+      dispatch({ type: "showToast", message: result });
+    } catch (caught) {
+      dispatch({
+        type: "showToast",
+        message: caught instanceof Error ? caught.message : "下载失败，请检查音源脚本",
+      });
+    } finally {
+      setDownloadingId((current) => (current === track.id ? null : current));
+    }
+  }
+
+  async function handleBatchDownload() {
+    if (!selectedTracks.length || batchDownloading) return;
+    const queue = [...selectedTracks];
+    setBatchDownloading({ current: 0, total: queue.length });
+    let success = 0;
+    let failed = 0;
+    for (let i = 0; i < queue.length; i += 1) {
+      const track = queue[i];
+      setBatchDownloading({ current: i + 1, total: queue.length });
+      setDownloadingId(track.id);
+      try {
+        await downloadTrack(track, state.sources);
+        success += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    setDownloadingId(null);
+    setBatchDownloading(null);
+    dispatch({
+      type: "showToast",
+      message: failed
+        ? `批量下载完成：成功 ${success} 首，失败 ${failed} 首`
+        : `批量下载完成：已保存 ${success} 首歌曲`,
+    });
+    exitSelectionMode();
+  }
+
+  function handleAddTracksToList(listId: string, listName: string) {
+    if (!playlistModalTracks?.length) return;
+    const trackIds = playlistModalTracks.map((track) => track.id);
+    dispatch({ type: "addTracksToList", listId, trackIds });
+    dispatch({ type: "showToast", message: `已添加 ${trackIds.length} 首歌曲到「${listName}」` });
+    setPlaylistModalTracks(null);
+    if (selectionMode) exitSelectionMode();
+  }
+
+  function handleCreateListFromModal() {
+    if (!playlistModalTracks?.length) return;
+    const name = modalListName.trim() || `歌单 ${state.customLists.length + 1}`;
+    const trackIds = playlistModalTracks.map((track) => track.id);
+    dispatch({ type: "createList", name, initialTrackIds: trackIds });
+    dispatch({ type: "showToast", message: `已新建歌单「${name}」并导入 ${trackIds.length} 首歌曲` });
+    setModalListName("");
+    setPlaylistModalTracks(null);
+    if (selectionMode) exitSelectionMode();
+  }
 
   return (
     <Panel className="mt-5 overflow-hidden" label="曲库收藏与记录">
@@ -54,8 +238,98 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
             {tab.label}
           </button>
         ))}
-        <span className="ml-auto font-mono text-[11px] text-white/35">{tracks.length} 首</span>
+        <div className="ml-auto flex items-center gap-2">
+          {tracks.length && !selectionMode ? (
+            <button
+              type="button"
+              onClick={() => setSelectionMode(true)}
+              className="rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-1 text-[11px] text-white/75 transition hover:bg-white/12 hover:text-white"
+            >
+              多选
+            </button>
+          ) : null}
+          <span className="font-mono text-[11px] text-white/35">{tracks.length} 首</span>
+        </div>
       </div>
+
+      {selectionMode ? (
+        <div className="space-y-2.5 border-b border-white/[0.08] bg-white/[0.04] px-4 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={toggleSelectAll}
+                className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-white/90 transition hover:bg-white/15"
+              >
+                {selectedIds.size >= tracks.length ? "取消全选" : "全选"}
+              </button>
+              <span className="text-xs text-white/70 tabular-nums">
+                已选 {selectedTracks.length} / {tracks.length} 首
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={exitSelectionMode}
+              className="rounded-full px-3 py-1 text-xs text-white/60 transition hover:bg-white/10 hover:text-white"
+            >
+              完成
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!selectedTracks.length}
+              onClick={() => {
+                if (selectedTracks[0]) playTrack(selectedTracks[0]);
+                exitSelectionMode();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full accent-bg px-3.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-40"
+            >
+              <PlayIcon className="h-3.5 w-3.5" />
+              <span>播放</span>
+            </button>
+            <button
+              type="button"
+              disabled={!selectedTracks.length}
+              onClick={() => {
+                handleDeleteTrackIds(selectedTracks.map((item) => item.id));
+                exitSelectionMode();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/25 bg-rose-500/15 px-3.5 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-40"
+            >
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+              </svg>
+              <span>{collection === "history" ? "删除记录" : "移除"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!selectedTracks.length}
+              onClick={() => setPlaylistModalTracks(selectedTracks)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.08] px-3.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/[0.14] disabled:opacity-40"
+            >
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>加歌单</span>
+            </button>
+            <button
+              type="button"
+              disabled={!selectedTracks.length || Boolean(batchDownloading)}
+              onClick={() => void handleBatchDownload()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.08] px-3.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/[0.14] disabled:opacity-40"
+            >
+              <DownloadIcon className="h-3.5 w-3.5" />
+              <span>
+                {batchDownloading
+                  ? `下载中 ${batchDownloading.current}/${batchDownloading.total}`
+                  : "批量下载"}
+              </span>
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {collection === "lists" ? (
         <div className="flex flex-col gap-3 border-b border-white/[0.08] px-4 py-3.5">
@@ -85,18 +359,35 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
           {state.customLists.length ? (
             <div className="flex flex-wrap items-center gap-2">
               {state.customLists.map((list) => (
-                <button
-                  key={list.id}
-                  type="button"
-                  onClick={() => setActiveListId(list.id)}
-                  className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                    activeListId === list.id
-                      ? "border-[var(--accent-dynamic)] bg-[var(--accent-dynamic)]/12 accent-text"
-                      : "border-white/10 text-white/60 hover:bg-white/10 hover:text-white"
-                  }`}
-                >
-                  {list.name} · {list.trackIds.length}
-                </button>
+                <div key={list.id} className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveListId(list.id)}
+                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                      activeListId === list.id
+                        ? "border-[var(--accent-dynamic)] bg-[var(--accent-dynamic)]/12 accent-text"
+                        : "border-white/10 text-white/60 hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    {list.name} · {list.trackIds.length}
+                  </button>
+                  {activeListId === list.id ? (
+                    <button
+                      type="button"
+                      title="删除该歌单"
+                      aria-label={`删除歌单 ${list.name}`}
+                      onClick={() => {
+                        dispatch({ type: "removeList", id: list.id });
+                        dispatch({ type: "showToast", message: `已删除歌单「${list.name}」` });
+                      }}
+                      className="rounded-full p-1 text-white/40 transition hover:bg-rose-500/20 hover:text-rose-200"
+                    >
+                      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                        <path d="M18 6 6 18M6 6l12 12" />
+                      </svg>
+                    </button>
+                  ) : null}
+                </div>
               ))}
             </div>
           ) : null}
@@ -107,50 +398,154 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
         {tracks.length ? (
           tracks.map((track) => {
             const favorite = state.favorites.includes(track.id);
-            const inActiveList =
-              collection === "lists" &&
-              Boolean(state.customLists.find((list) => list.id === activeListId)?.trackIds.includes(track.id));
+            const isCurrent = currentTrack?.id === track.id;
+            const isSelected = selectedIds.has(track.id);
             return (
-              <div key={track.id} className="flex items-center gap-3 px-4 py-3">
-                <button
-                  type="button"
-                  aria-label={`播放 ${track.title}`}
-                  onClick={() => {
-                    const index = TRACKS.findIndex((item) => item.id === track.id);
-                    dispatch({ type: "selectTrack", index });
-                    dispatch({ type: "setView", view: "flow" });
-                  }}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
-                >
-                  <PlayIcon className="h-3.5 w-3.5" />
-                </button>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm text-white/90">{track.title}</span>
-                  <span className="mt-0.5 block truncate text-xs text-white/45">{track.artist} · {track.album}</span>
-                </span>
-                <button
-                  type="button"
-                  aria-label={favorite ? "取消我喜欢" : "加入我喜欢"}
-                  onClick={() => dispatch({ type: "toggleFavorite", trackId: track.id })}
-                  className={`rounded-full p-2 transition hover:bg-white/10 ${favorite ? "accent-text" : "text-white/45"}`}
-                >
-                  <HeartIcon className="h-4 w-4" fill={favorite ? "var(--accent-dynamic)" : "none"} />
-                </button>
-                {collection === "lists" && activeListId ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      dispatch({
-                        type: inActiveList ? "removeTrackFromList" : "addTrackToList",
-                        listId: activeListId,
-                        trackId: track.id,
-                      })
-                    }
-                    className="rounded-full p-2 text-white/45 transition hover:bg-white/10 hover:text-white"
-                    title={inActiveList ? "从列表移除" : "加入列表"}
+              <div
+                key={track.id}
+                role="button"
+                tabIndex={0}
+                onPointerDown={(event) => handlePointerDownRow(event, track.id)}
+                onPointerMove={handlePointerMoveRow}
+                onPointerUp={clearLongPress}
+                onPointerCancel={clearLongPress}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setSelectionMode(true);
+                  setSelectedIds((prev) => new Set(prev).add(track.id));
+                }}
+                onClick={() => {
+                  if (longPressTriggeredRef.current) {
+                    longPressTriggeredRef.current = false;
+                    return;
+                  }
+                  if (selectionMode) {
+                    toggleSelected(track.id);
+                    return;
+                  }
+                  playTrack(track);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    if (selectionMode) toggleSelected(track.id);
+                    else playTrack(track);
+                  }
+                }}
+                className={`group flex cursor-pointer select-none items-center gap-3 px-4 py-3 transition ${
+                  isSelected
+                    ? "bg-white/[0.1]"
+                    : isCurrent
+                      ? "bg-white/[0.06]"
+                      : "hover:bg-white/[0.05]"
+                }`}
+              >
+                {selectionMode ? (
+                  <span
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
+                      isSelected
+                        ? "border-transparent accent-bg text-white"
+                        : "border-white/30 bg-white/[0.04]"
+                    }`}
+                    aria-hidden="true"
                   >
-                    <QueueIcon className="h-4 w-4" />
-                  </button>
+                    {isSelected ? (
+                      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M5 13l4 4L19 7" />
+                      </svg>
+                    ) : null}
+                  </span>
+                ) : null}
+
+                <span
+                  className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 font-mono text-[10px] text-white/75"
+                  style={{ background: track.cover || "linear-gradient(135deg, #fa586a, #312e81)" }}
+                >
+                  {track.imageUrl ? (
+                    <img
+                      src={track.imageUrl}
+                      alt=""
+                      className="h-full w-full object-cover"
+                      onError={(event) => {
+                        event.currentTarget.style.display = "none";
+                      }}
+                    />
+                  ) : (
+                    track.title.slice(0, 1)
+                  )}
+                  {!selectionMode ? (
+                    <span
+                      className={`absolute inset-0 flex items-center justify-center bg-black/40 text-white transition ${
+                        isCurrent ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                      }`}
+                    >
+                      {isCurrent && state.isPlaying ? (
+                        <PauseIcon className="h-3.5 w-3.5" />
+                      ) : (
+                        <PlayIcon className="ml-0.5 h-3.5 w-3.5" />
+                      )}
+                    </span>
+                  ) : null}
+                </span>
+
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate text-sm ${isCurrent ? "font-medium accent-text" : "text-white/90"}`}>
+                    {track.title}
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-white/45">
+                    {track.artist}
+                    {track.album ? ` · ${track.album}` : ""}
+                  </span>
+                </span>
+
+                {!selectionMode ? (
+                  <span className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label={favorite ? "取消我喜欢" : "加入我喜欢"}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        dispatch({ type: "toggleFavorite", trackId: track.id });
+                      }}
+                      className={`flex h-8 w-8 items-center justify-center rounded-full transition hover:bg-white/10 ${
+                        favorite ? "accent-text" : "text-white/45 hover:text-white"
+                      }`}
+                    >
+                      <HeartIcon
+                        className="h-4 w-4"
+                        fill={favorite ? "var(--accent-dynamic)" : "none"}
+                        stroke={favorite ? "var(--accent-dynamic)" : "currentColor"}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      title="下载歌曲"
+                      aria-label={`下载 ${track.title}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleDownloadSingle(track);
+                      }}
+                      className={`flex h-8 w-8 items-center justify-center rounded-full text-white/45 transition hover:bg-white/10 hover:text-white ${
+                        downloadingId === track.id ? "animate-pulse accent-text" : ""
+                      }`}
+                    >
+                      <DownloadIcon className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      title={collection === "history" ? "删除该记录" : "从列表移除"}
+                      aria-label={`移除 ${track.title}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleDeleteTrackIds([track.id]);
+                      }}
+                      className="flex h-8 w-8 items-center justify-center rounded-full text-white/40 transition hover:bg-rose-500/15 hover:text-rose-200"
+                    >
+                      <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+                      </svg>
+                    </button>
+                  </span>
                 ) : null}
               </div>
             );
@@ -160,7 +555,7 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
             {collection === "history"
               ? "播放过的歌曲会出现在这里"
               : collection === "favorites"
-                ? "点击爱心收藏歌曲"
+                ? "点击爱心收藏歌曲，长按可多选管理"
                 : "创建列表后把歌曲加入其中"}
           </div>
         )}
@@ -182,6 +577,71 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
           >
             将当前歌曲加入此列表
           </button>
+        </div>
+      ) : null}
+
+      {playlistModalTracks ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 backdrop-blur-sm sm:items-center"
+          onClick={() => setPlaylistModalTracks(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-white/12 bg-[#18181f]/95 p-5 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-white">
+                添加到歌单（{playlistModalTracks.length} 首）
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPlaylistModalTracks(null)}
+                className="rounded-full px-2.5 py-1 text-xs text-white/55 hover:bg-white/10 hover:text-white"
+              >
+                关闭
+              </button>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <input
+                type="text"
+                value={modalListName}
+                onChange={(event) => setModalListName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") handleCreateListFromModal();
+                }}
+                placeholder="输入新歌单名称…"
+                className="min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2 text-sm text-white outline-none placeholder:text-white/35 focus:border-white/30"
+              />
+              <button
+                type="button"
+                onClick={handleCreateListFromModal}
+                className="shrink-0 rounded-xl accent-bg px-4 py-2 text-xs font-semibold text-white transition hover:brightness-110"
+              >
+                新建并导入
+              </button>
+            </div>
+            <div className="mt-4 max-h-56 space-y-1.5 overflow-y-auto">
+              {state.customLists.length ? (
+                state.customLists.map((list) => (
+                  <button
+                    key={list.id}
+                    type="button"
+                    onClick={() => handleAddTracksToList(list.id, list.name)}
+                    className="flex w-full items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.04] px-3.5 py-2.5 text-left transition hover:bg-white/[0.1]"
+                  >
+                    <span className="truncate text-sm font-medium text-white/90">{list.name}</span>
+                    <span className="ml-3 shrink-0 text-xs tabular-nums text-white/45">
+                      {list.trackIds.length} 首
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <p className="py-6 text-center text-xs text-white/40">
+                  还没有自建歌单，可在上方直接新建并导入
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       ) : null}
     </Panel>

@@ -195,16 +195,16 @@ export function FlowView() {
         </button>
       </div>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-5 pb-2 md:flex-row md:gap-12 md:px-14">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-start gap-3 px-5 pt-2 pb-2 md:flex-row md:justify-center md:gap-12 md:px-14 md:pt-0">
         <div className="flow-cover shrink-0">
           <CoverArt
-            sizeClass="aspect-square w-[min(60vw,232px)] sm:w-[220px] md:w-[280px]"
+            sizeClass="aspect-square w-[min(52vw,200px)] sm:w-[220px] md:w-[280px]"
             showHint={false}
           />
         </div>
 
-        <div className="flex min-h-0 w-full max-w-lg min-w-0 flex-col overflow-hidden">
-          <div className="flex items-start justify-between gap-4">
+        <div className="flex min-h-0 w-full max-w-lg min-w-0 flex-1 flex-col overflow-hidden md:flex-initial">
+          <div className="flex shrink-0 items-start justify-between gap-3 pt-0.5">
             <div className="min-w-0">
               <h1 className="truncate text-xl font-bold leading-tight tracking-tight text-white sm:text-2xl md:text-3xl">
                 {currentTrack.title}
@@ -254,7 +254,7 @@ export function FlowView() {
             </div>
           </div>
 
-          <div className="mt-4 min-h-0 md:mt-6">
+          <div className="mt-3 min-h-0 flex-1 overflow-hidden md:mt-6">
             <LyricsPanel duration={duration} />
           </div>
         </div>
@@ -267,7 +267,7 @@ export function FlowView() {
           </span>
           <div
             ref={progressRef}
-            className={`progress-wrap min-w-0 flex-1 ${scrubTime !== null ? "scrubbing" : ""}`}
+            className={`progress-wrap min-w-0 flex-1 ${scrubTime !== null ? "scrubbing" : ""} ${state.isPlaying ? "playing" : ""}`}
             role="slider"
             aria-label="播放进度"
             aria-valuemin={0}
@@ -294,6 +294,7 @@ export function FlowView() {
             <div className="progress-track">
               <div className="progress-fill" style={{ width: `${progress}%` }} />
             </div>
+            <span className="progress-thumb" style={{ left: `${progress}%` }} aria-hidden="true" />
           </div>
           <span className="w-10 shrink-0 text-right text-[11px] tabular-nums text-white/60">
             {formatTime(duration)}

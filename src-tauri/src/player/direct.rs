@@ -1,156 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
-use reqwest::blocking::Response;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
+use futures_util::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use reqwest::Client;
+use symphonia::core::io::MediaSource;
 use url::Url;
 
-use super::decode::{decode_bytes, decode_media_source, DecodedAudio};
+#[cfg(test)]
+use super::decode::{decode_bytes_with_hint, DecodedAudio};
 use super::PlayerError;
 
-struct HttpMediaSource {
-    client: reqwest::blocking::Client,
-    url: Url,
-    headers: HeaderMap,
-    response: Mutex<Option<Response>>,
-    position: u64,
-    length: Option<u64>,
-}
-
-impl HttpMediaSource {
-    fn new(url: &str, headers: &HashMap<String, String>) -> Result<Self, PlayerError> {
-        let parsed =
-            Url::parse(url).map_err(|error| PlayerError::InvalidSource(error.to_string()))?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(PlayerError::InvalidSource(format!(
-                "不支持的流式音频协议: {}",
-                parsed.scheme()
-            )));
-        }
-        let request_headers = build_headers(headers)?;
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("Mosheng/0.1")
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|error| PlayerError::Request(error.to_string()))?;
-        let length = client
-            .head(parsed.clone())
-            .headers(request_headers.clone())
-            .send()
-            .ok()
-            .filter(|response| response.status().is_success())
-            .and_then(|response| response.content_length());
-        Ok(Self {
-            client,
-            url: parsed,
-            headers: request_headers,
-            response: Mutex::new(None),
-            position: 0,
-            length,
-        })
-    }
-
-    fn open_at(&self, position: u64) -> Result<Response, PlayerError> {
-        let mut request = self
-            .client
-            .get(self.url.clone())
-            .headers(self.headers.clone());
-        if position > 0 {
-            request = request.header(RANGE, format!("bytes={position}-"));
-        }
-        let mut response = request
-            .send()
-            .map_err(|error| PlayerError::Request(error.to_string()))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(PlayerError::Request(format!("音频流请求返回 {status}")));
-        }
-        if position > 0 && status == reqwest::StatusCode::OK {
-            let mut remaining = position;
-            let mut buffer = [0u8; 8192];
-            while remaining > 0 {
-                let limit = usize::try_from(remaining).unwrap_or(buffer.len());
-                let slice_len = limit.min(buffer.len());
-                let read = response
-                    .read(&mut buffer[..slice_len])
-                    .map_err(|error| PlayerError::Request(error.to_string()))?;
-                if read == 0 {
-                    return Err(PlayerError::Request("音频流提前结束".into()));
-                }
-                remaining -= read as u64;
-            }
-        }
-        Ok(response)
-    }
-}
-
-impl Read for HttpMediaSource {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let mut response_guard = self
-            .response
-            .lock()
-            .map_err(|_| std::io::Error::other("音频流锁损坏"))?;
-        if response_guard.is_none() {
-            *response_guard = Some(
-                self.open_at(self.position)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?,
-            );
-        }
-        let response = response_guard
-            .as_mut()
-            .ok_or_else(|| std::io::Error::other("音频流未打开"))?;
-        let read = response.read(buffer)?;
-        if read == 0 {
-            *response_guard = None;
-        } else {
-            self.position += read as u64;
-        }
-        Ok(read)
-    }
-}
-
-impl Seek for HttpMediaSource {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        let target = match position {
-            SeekFrom::Start(offset) => offset,
-            SeekFrom::Current(offset) => {
-                let current = i128::from(self.position);
-                let next = current + i128::from(offset);
-                u64::try_from(next).map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek 位置为负数")
-                })?
-            }
-            SeekFrom::End(offset) => {
-                let length = self
-                    .length
-                    .ok_or_else(|| std::io::Error::other("音频服务器没有提供 Content-Length"))?;
-                let next = i128::from(length) + i128::from(offset);
-                u64::try_from(next).map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek 位置为负数")
-                })?
-            }
-        };
-        self.position = target;
-        *self
-            .response
-            .lock()
-            .map_err(|_| std::io::Error::other("音频流锁损坏"))? = None;
-        Ok(target)
-    }
-}
-
-impl symphonia::core::io::MediaSource for HttpMediaSource {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-
-    fn byte_len(&self) -> Option<u64> {
-        self.length
-    }
-}
+const MAX_AUDIO_BYTES: usize = 256 * 1024 * 1024;
+const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub fn is_hls_url(url: &str) -> bool {
     Url::parse(url)
@@ -176,11 +40,42 @@ pub fn build_headers(headers: &HashMap<String, String>) -> Result<HeaderMap, Pla
     Ok(map)
 }
 
-pub async fn fetch_bytes(
+pub fn infer_extension(url: &str, content_type: Option<&str>) -> Option<&'static str> {
+    if let Some(ct) = content_type {
+        let ct = ct.to_ascii_lowercase();
+        if ct.contains("flac") {
+            return Some("flac");
+        }
+        if ct.contains("mp4") || ct.contains("m4a") {
+            return Some("m4a");
+        }
+        if ct.contains("aac") {
+            return Some("aac");
+        }
+        if ct.contains("ogg") || ct.contains("vorbis") {
+            return Some("ogg");
+        }
+        if ct.contains("wav") || ct.contains("wave") {
+            return Some("wav");
+        }
+        if ct.contains("mpeg") || ct.contains("mp3") {
+            return Some("mp3");
+        }
+    }
+    let path_part = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    for ext in ["flac", "m4a", "aac", "ogg", "wav", "mp3"] {
+        if path_part.ends_with(&format!(".{ext}")) {
+            return Some(ext);
+        }
+    }
+    None
+}
+
+async fn fetch_bytes_once(
     client: &Client,
     url: &str,
     headers: &HashMap<String, String>,
-) -> Result<Vec<u8>, PlayerError> {
+) -> Result<(Vec<u8>, Option<&'static str>), PlayerError> {
     let parsed = Url::parse(url).map_err(|error| PlayerError::InvalidSource(error.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https" | "file") {
         return Err(PlayerError::InvalidSource(format!(
@@ -193,52 +88,522 @@ pub async fn fetch_bytes(
         let path = parsed
             .to_file_path()
             .map_err(|_| PlayerError::InvalidSource("无法读取本地文件".into()))?;
-        return std::fs::read(path).map_err(|error| PlayerError::Request(error.to_string()));
+        let ext = infer_extension(url, None);
+        let bytes = std::fs::read(path).map_err(|error| PlayerError::Request(error.to_string()))?;
+        return Ok((bytes, ext));
     }
 
     let request_headers = build_headers(headers)?;
-    let response = client
-        .get(parsed)
-        .headers(request_headers)
-        .send()
+    let response = tokio::time::timeout(
+        Duration::from_secs(15),
+        client.get(parsed).headers(request_headers).send(),
+    )
+    .await
+    .map_err(|_| PlayerError::Request("音频流连接超时".into()))?
+    .map_err(|error| PlayerError::Request(error.to_string()))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(PlayerError::Request(format!("音频请求返回 {status}")));
+    }
+
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let ext = infer_extension(url, content_type.as_deref());
+
+    let capacity = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map(|len| len.min(MAX_AUDIO_BYTES))
+        .unwrap_or(0);
+    let mut data = Vec::with_capacity(capacity);
+    let mut stream = response.bytes_stream();
+
+    while let Some(chunk) = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, stream.next())
         .await
-        .map_err(|error| PlayerError::Request(error.to_string()))?;
-    if !response.status().is_success() {
-        return Err(PlayerError::Request(format!(
-            "音频请求返回 {}",
-            response.status()
+        .map_err(|_| PlayerError::Request("音频流读取超时".into()))?
+    {
+        let chunk = chunk.map_err(|error| PlayerError::Request(error.to_string()))?;
+        if data.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
+            return Err(PlayerError::Request("音频文件过大".into()));
+        }
+        data.extend_from_slice(&chunk);
+    }
+
+    if data.is_empty() {
+        return Err(PlayerError::Request("音频响应内容为空".into()));
+    }
+    Ok((data, ext))
+}
+
+pub async fn fetch_bytes(
+    client: &Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<Vec<u8>, PlayerError> {
+    let (bytes, _) = fetch_bytes_once(client, url, headers).await?;
+    Ok(bytes)
+}
+
+struct PipeInner {
+    queue: VecDeque<u8>,
+    eof: bool,
+    cancelled: bool,
+    error: Option<String>,
+    total_written: usize,
+}
+
+struct StreamPipe {
+    state: Mutex<PipeInner>,
+    condvar: Condvar,
+    byte_len: Option<u64>,
+}
+
+impl StreamPipe {
+    fn new(byte_len: Option<u64>) -> Self {
+        Self {
+            state: Mutex::new(PipeInner {
+                queue: VecDeque::with_capacity(64 * 1024),
+                eof: false,
+                cancelled: false,
+                error: None,
+                total_written: 0,
+            }),
+            condvar: Condvar::new(),
+            byte_len,
+        }
+    }
+
+    fn push(&self, chunk: &[u8]) -> Result<bool, String> {
+        let mut inner = self.state.lock().map_err(|_| "流缓冲锁损坏".to_string())?;
+        if inner.cancelled {
+            return Ok(false);
+        }
+        if inner.total_written.saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
+            inner.error = Some("音频文件过大".into());
+            self.condvar.notify_all();
+            return Err("音频文件过大".into());
+        }
+        inner.total_written = inner.total_written.saturating_add(chunk.len());
+        inner.queue.extend(chunk.iter().copied());
+        self.condvar.notify_all();
+        Ok(true)
+    }
+
+    fn finish(&self) {
+        if let Ok(mut inner) = self.state.lock() {
+            inner.eof = true;
+            self.condvar.notify_all();
+        }
+    }
+
+    fn fail(&self, message: String) {
+        if let Ok(mut inner) = self.state.lock() {
+            inner.error = Some(message);
+            self.condvar.notify_all();
+        }
+    }
+
+    fn cancel(&self) {
+        if let Ok(mut inner) = self.state.lock() {
+            inner.cancelled = true;
+            self.condvar.notify_all();
+        }
+    }
+}
+
+pub struct ProgressiveHttpSource {
+    pipe: Arc<StreamPipe>,
+}
+
+impl Drop for ProgressiveHttpSource {
+    fn drop(&mut self) {
+        self.pipe.cancel();
+    }
+}
+
+impl Read for ProgressiveHttpSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut inner = self
+            .pipe
+            .state
+            .lock()
+            .map_err(|_| std::io::Error::other("流缓冲锁损坏"))?;
+        loop {
+            if !inner.queue.is_empty() {
+                let mut count = 0;
+                while count < buf.len() {
+                    let Some(byte) = inner.queue.pop_front() else {
+                        break;
+                    };
+                    buf[count] = byte;
+                    count += 1;
+                }
+                return Ok(count);
+            }
+            if inner.cancelled {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "音频流已取消",
+                ));
+            }
+            if let Some(error) = &inner.error {
+                return Err(std::io::Error::other(error.clone()));
+            }
+            if inner.eof {
+                return Ok(0);
+            }
+            let (guard, timeout) = self
+                .pipe
+                .condvar
+                .wait_timeout(inner, STREAM_CHUNK_TIMEOUT)
+                .map_err(|_| std::io::Error::other("流缓冲等待失败"))?;
+            inner = guard;
+            if timeout.timed_out() && inner.queue.is_empty() && !inner.eof && inner.error.is_none()
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "音频流读取超时",
+                ));
+            }
+        }
+    }
+}
+
+impl Seek for ProgressiveHttpSource {
+    fn seek(&mut self, _pos: SeekFrom) -> std::io::Result<u64> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "流式音频不支持 seek",
+        ))
+    }
+}
+
+impl MediaSource for ProgressiveHttpSource {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.pipe.byte_len
+    }
+}
+
+pub enum OpenedAudioStream {
+    Progressive {
+        source: ProgressiveHttpSource,
+        ext: Option<&'static str>,
+        pump: tokio::task::JoinHandle<()>,
+    },
+    Buffered {
+        bytes: Vec<u8>,
+        ext: Option<&'static str>,
+    },
+}
+
+/// 打开网络音频流：MP3/FLAC/OGG/WAV/AAC 直接边下载边解码秒播；M4A/本地文件走完整缓冲解码。
+pub async fn open_audio_stream_with_retry(
+    client: &Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<OpenedAudioStream, PlayerError> {
+    let parsed = Url::parse(url).map_err(|error| PlayerError::InvalidSource(error.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https" | "file") {
+        return Err(PlayerError::InvalidSource(format!(
+            "不支持的音频协议: {}",
+            parsed.scheme()
         )));
     }
-    response
-        .bytes()
-        .await
-        .map(|bytes| bytes.to_vec())
-        .map_err(|error| PlayerError::Request(error.to_string()))
-}
+    if parsed.scheme() == "file" {
+        let (bytes, ext) = fetch_bytes_once(client, url, headers).await?;
+        return Ok(OpenedAudioStream::Buffered { bytes, ext });
+    }
 
-pub async fn load_path(path: &str) -> Result<DecodedAudio, PlayerError> {
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let bytes =
-            std::fs::read(Path::new(&path)).map_err(|error| PlayerError::Request(error.to_string()))?;
-        decode_bytes(bytes)
+    let request_headers = build_headers(headers)?;
+    let mut last_error = None;
+    let mut opened_response = None;
+    for attempt in 0..3 {
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            client
+                .get(parsed.clone())
+                .headers(request_headers.clone())
+                .send(),
+        )
+        .await;
+        match result {
+            Ok(Ok(response)) if response.status().is_success() => {
+                opened_response = Some(response);
+                break;
+            }
+            Ok(Ok(response)) => {
+                last_error = Some(PlayerError::Request(format!(
+                    "音频请求返回 {}",
+                    response.status()
+                )));
+            }
+            Ok(Err(error)) => {
+                last_error = Some(PlayerError::Request(error.to_string()));
+            }
+            Err(_) => {
+                last_error = Some(PlayerError::Request("音频流连接超时".into()));
+            }
+        }
+        if attempt < 2 {
+            let backoff_ms = if attempt == 0 { 300 } else { 700 };
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+        }
+    }
+
+    let response = opened_response
+        .ok_or_else(|| last_error.unwrap_or_else(|| PlayerError::Request("音频下载失败".into())))?;
+
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let ext = infer_extension(url, content_type.as_deref());
+    let byte_len = response.content_length();
+
+    // M4A/MP4 容器（moov atom 可能在末尾）需要 seekable MediaSource，完整拉取后流式解码
+    if ext == Some("m4a") {
+        let mut data = Vec::with_capacity(
+            byte_len
+                .and_then(|len| usize::try_from(len).ok())
+                .map(|len| len.min(MAX_AUDIO_BYTES))
+                .unwrap_or(0),
+        );
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| PlayerError::Request("音频流读取超时".into()))?
+        {
+            let chunk = chunk.map_err(|error| PlayerError::Request(error.to_string()))?;
+            if data.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
+                return Err(PlayerError::Request("音频文件过大".into()));
+            }
+            data.extend_from_slice(&chunk);
+        }
+        if data.is_empty() {
+            return Err(PlayerError::Request("音频响应内容为空".into()));
+        }
+        return Ok(OpenedAudioStream::Buffered { bytes: data, ext });
+    }
+
+    let pipe = Arc::new(StreamPipe::new(byte_len));
+    let pump_pipe = Arc::clone(&pipe);
+    let pump = tokio::spawn(async move {
+        let mut stream = response.bytes_stream();
+        let mut received_any = false;
+        loop {
+            match tokio::time::timeout(STREAM_CHUNK_TIMEOUT, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    if !chunk.is_empty() {
+                        received_any = true;
+                        match pump_pipe.push(&chunk) {
+                            Ok(true) => {}
+                            Ok(false) => return,
+                            Err(_) => return,
+                        }
+                    }
+                }
+                Ok(Some(Err(error))) => {
+                    pump_pipe.fail(error.to_string());
+                    return;
+                }
+                Ok(None) => {
+                    if !received_any {
+                        pump_pipe.fail("音频响应内容为空".into());
+                    } else {
+                        pump_pipe.finish();
+                    }
+                    return;
+                }
+                Err(_) => {
+                    pump_pipe.fail("音频流读取超时".into());
+                    return;
+                }
+            }
+        }
+    });
+
+    Ok(OpenedAudioStream::Progressive {
+        source: ProgressiveHttpSource { pipe },
+        ext,
+        pump,
     })
-    .await
-    .map_err(|error| PlayerError::Decode(error.to_string()))?
 }
 
+#[cfg(test)]
+pub async fn fetch_audio_with_retry(
+    client: &Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<(Vec<u8>, Option<&'static str>), PlayerError> {
+    let mut last_error = None;
+    for attempt in 0..3 {
+        match fetch_bytes_once(client, url, headers).await {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                let retryable = matches!(error, PlayerError::Request(_));
+                last_error = Some(error);
+                if !retryable || attempt == 2 {
+                    break;
+                }
+                let backoff_ms = if attempt == 0 { 300 } else { 700 };
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| PlayerError::Request("音频下载失败".into())))
+}
+
+#[cfg(test)]
 pub async fn load_url(
     client: &Client,
     url: &str,
     headers: &HashMap<String, String>,
 ) -> Result<DecodedAudio, PlayerError> {
-    let _ = client;
-    let url = url.to_owned();
-    let headers = headers.clone();
-    tokio::task::spawn_blocking(move || {
-        let source = HttpMediaSource::new(&url, &headers)?;
-        decode_media_source(Box::new(source))
-    })
-    .await
-    .map_err(|error| PlayerError::Decode(error.to_string()))?
+    let (bytes, ext) = fetch_audio_with_retry(client, url, headers).await?;
+    tokio::task::spawn_blocking(move || decode_bytes_with_hint(bytes, ext))
+        .await
+        .map_err(|error| PlayerError::Decode(error.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    fn bundled_mp3_bytes() -> Vec<u8> {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../public/audio/track-1.mp3");
+        std::fs::read(path).expect("内置测试音频应存在")
+    }
+
+    fn test_client() -> Client {
+        Client::builder()
+            .no_proxy()
+            .user_agent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(5))
+            .build()
+            .expect("测试 HTTP 客户端构建失败")
+    }
+
+    /// 模拟真实音乐 CDN：拒绝 HEAD、拒绝 Range、无后缀动态链接，仅允许单次 GET。
+    #[tokio::test]
+    async fn single_get_without_head_or_range_succeeds() {
+        let mp3 = Arc::new(bundled_mp3_bytes());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let mp3_server = Arc::clone(&mp3);
+        let requests_server = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            requests_server.fetch_add(1, Ordering::SeqCst);
+
+            // 模拟拒绝 HEAD 与 Range 请求的音源服务器
+            if req.starts_with("HEAD ") {
+                let _ = socket
+                    .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                return;
+            }
+            if req.to_ascii_lowercase().contains("range:") {
+                let _ = socket
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                return;
+            }
+
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                mp3_server.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&mp3_server).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let client = test_client();
+        let url = format!("http://{addr}/stream?token=single-use");
+        let decoded = load_url(&client, &url, &HashMap::new())
+            .await
+            .expect("单次 GET 应成功下载并解码");
+        server.await.unwrap();
+
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "应只发起 1 次 HTTP GET 请求");
+        assert!(decoded.duration_ms > 0);
+        assert!(decoded.samples.len() > decoded.channels);
+    }
+
+    /// 模拟移动弱网：第 1 次 503、第 2 次响应为空断流、第 3 次成功，验证自动重试恢复。
+    #[tokio::test]
+    async fn retries_on_transient_errors_and_empty_body() {
+        let mp3 = Arc::new(bundled_mp3_bytes());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let mp3_server = Arc::clone(&mp3);
+        let attempts_server = Arc::clone(&attempts);
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let current = attempts_server.fetch_add(1, Ordering::SeqCst) + 1;
+                match current {
+                    1 => {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                    2 => {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                    _ => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            mp3_server.len()
+                        );
+                        socket.write_all(header.as_bytes()).await.unwrap();
+                        socket.write_all(&mp3_server).await.unwrap();
+                    }
+                }
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = test_client();
+        let url = format!("http://{addr}/flaky-track.mp3");
+        let decoded = load_url(&client, &url, &HashMap::new())
+            .await
+            .expect("第 3 次重试应自动恢复并解码成功");
+        server.await.unwrap();
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert!(decoded.duration_ms > 0);
+    }
 }

@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { TRACKS } from "../data/tracks";
-import { request as httpRequest } from "../lib/http";
+import { isTauriRuntime, request as httpRequest } from "../lib/http";
 import { addListeningSeconds, incrementListeningPlays } from "../lib/listeningStats";
 import { loadPreferredQuality } from "../lib/playbackPrefs";
 import { audioEngine, EQ_FREQUENCIES } from "../lib/audioEngine";
@@ -34,7 +34,7 @@ const DEFAULT_SOUND: SoundState = {
   eq: Array(EQ_FREQUENCIES.length).fill(0),
   bass: 0,
   width: 0,
-  loudness: true,
+  loudness: false,
   reverb: 0,
   reverbMode: "none",
   inputGain: 100,
@@ -349,7 +349,7 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
     case "setWidth":
       return { ...state, sound: { ...state.sound, bypass: false, width: Math.min(100, Math.max(-100, action.value)) } };
     case "toggleLoudness":
-      return { ...state, sound: { ...state.sound, loudness: !state.sound.loudness } };
+      return { ...state, sound: { ...state.sound, bypass: false, loudness: !state.sound.loudness } };
     case "setReverb":
       return { ...state, sound: { ...state.sound, bypass: false, reverb: Math.min(100, Math.max(0, action.value)) } };
     case "setReverbMode": {
@@ -475,12 +475,45 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
           : state.favorites.filter((id) => id !== action.trackId),
       };
     }
+    case "addFavorites": {
+      const existing = new Set(state.favorites);
+      const toAdd = action.trackIds.filter((id) => !existing.has(id));
+      if (!toAdd.length) return state;
+      const currentId = trackAt(state.currentIndex).id;
+      const favorites = [...toAdd, ...state.favorites];
+      return {
+        ...state,
+        isLiked: favorites.includes(currentId),
+        favorites,
+      };
+    }
+    case "removeFavorites": {
+      const removeSet = new Set(action.trackIds);
+      const favorites = state.favorites.filter((id) => !removeSet.has(id));
+      const currentId = trackAt(state.currentIndex).id;
+      return {
+        ...state,
+        isLiked: favorites.includes(currentId),
+        favorites,
+      };
+    }
+    case "removeHistoryTracks": {
+      const removeSet = new Set(action.trackIds);
+      return {
+        ...state,
+        playHistory: state.playHistory.filter((id) => !removeSet.has(id)),
+      };
+    }
     case "createList":
       return {
         ...state,
         customLists: [
           ...state.customLists,
-          { id: `list-${Date.now()}`, name: action.name.trim() || "新建列表", trackIds: [] },
+          {
+            id: `list-${Date.now()}`,
+            name: action.name.trim() || "新建列表",
+            trackIds: action.initialTrackIds ? Array.from(new Set(action.initialTrackIds)) : [],
+          },
         ],
       };
     case "removeList":
@@ -494,6 +527,16 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
             : list,
         ),
       };
+    case "addTracksToList":
+      return {
+        ...state,
+        customLists: state.customLists.map((list) => {
+          if (list.id !== action.listId) return list;
+          const existing = new Set(list.trackIds);
+          const extra = action.trackIds.filter((id) => !existing.has(id));
+          return extra.length ? { ...list, trackIds: [...list.trackIds, ...extra] } : list;
+        }),
+      };
     case "removeTrackFromList":
       return {
         ...state,
@@ -503,6 +546,17 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
             : list,
         ),
       };
+    case "removeTracksFromList": {
+      const removeSet = new Set(action.trackIds);
+      return {
+        ...state,
+        customLists: state.customLists.map((list) =>
+          list.id === action.listId
+            ? { ...list, trackIds: list.trackIds.filter((id) => !removeSet.has(id)) }
+            : list,
+        ),
+      };
+    }
     case "showToast":
       return {
         ...state,
@@ -531,6 +585,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   shouldPlayRef.current = state.isPlaying;
   const loadedTrackKeyRef = useRef<string | null>(null);
   const currentTrackKey = `${currentTrack.id}:${state.reloadNonce}`;
+  const currentTrackKeyRef = useRef(currentTrackKey);
+  currentTrackKeyRef.current = currentTrackKey;
   const sourceResolver = useMemo(
     () => {
       const remoteProviders = state.sources
@@ -558,7 +614,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         );
       return new SourceKernel(
         [new LocalSourceProvider(), new CacheSourceProvider(), ...remoteProviders],
-        { timeoutMs: 8000 },
+        { timeoutMs: 15_000 },
       );
     },
     [state.sources],
@@ -569,16 +625,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     return audioEngine.subscribe((event) => {
+      const isCurrentLoaded = loadedTrackKeyRef.current === currentTrackKeyRef.current;
       if (event.type === "status") {
+        // 切歌或重新解析期间忽略上一首曲目滞后到达的 paused 状态，避免覆盖 loading/sourceRefreshing
+        if (!isCurrentLoaded && event.status === "paused") return;
         dispatch({ type: "setPlaybackStatus", status: event.status, error: event.error ?? null });
         if (event.status === "error" && event.error) {
           dispatch({ type: "showToast", message: event.error });
         }
       } else if (event.type === "time") {
+        if (!isCurrentLoaded) return;
         dispatch({ type: "setPlaybackTime", currentTime: event.currentTime, duration: event.duration });
       } else if (event.type === "source") {
         dispatch({ type: "setSourceUrl", url: event.url });
       } else if (event.type === "ended") {
+        if (!isCurrentLoaded) return;
         dispatch({ type: "nextTrack", autoPlay: true, fromEnded: true });
       }
     });
@@ -614,12 +675,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       })
       .then(async (source) => {
         if (cancelled || !source) return;
-        await audioEngine.load(source.url, source.crossOrigin);
+        const autoPlay = shouldPlayRef.current;
+        await audioEngine.load(source.url, source.crossOrigin, autoPlay);
         if (cancelled) return;
         loadedTrackKeyRef.current = currentTrackKey;
         if (shouldPlayRef.current) {
-          await audioEngine.play();
+          // Tauri 原生内核已通过 load(..., autoPlay) 原子设置自动播放，仅在非 Tauri 或状态变化时补调 play
+          if (!isTauriRuntime() || !autoPlay) {
+            await audioEngine.play();
+          }
         } else {
+          if (isTauriRuntime() && autoPlay) {
+            await audioEngine.pause();
+          }
           dispatch({ type: "setPlaybackStatus", status: "paused" });
         }
       })
@@ -675,7 +743,76 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [state.playbackStatus, currentTrackKey]);
 
-  // 同步系统 MediaSession（适配小米澎湃 OS 超级岛 / 灵动岛、锁屏媒体卡片与蓝牙/耳机按键）
+  // 同步系统 MediaSession 与安卓原生媒体通知/灵动岛（小米澎湃超级岛、锁屏卡片与耳机按键）
+  useEffect(() => {
+    const bridge = (window as typeof window & {
+      MoshengAndroidMedia?: {
+        sync: (
+          title: string,
+          artist: string,
+          album: string,
+          artworkUrl: string,
+          isPlaying: boolean,
+          positionMs: number,
+          durationMs: number,
+          rate: number,
+        ) => void;
+      };
+    }).MoshengAndroidMedia;
+    if (bridge) {
+      const duration = state.audioDuration || parseTime(currentTrack.duration);
+      try {
+        bridge.sync(
+          currentTrack.title,
+          currentTrack.artist,
+          currentTrack.album || "墨声 Mosheng",
+          currentTrack.imageUrl || "",
+          state.isPlaying,
+          Math.max(0, Math.round(state.elapsed * 1000)),
+          Math.max(0, Math.round(duration * 1000)),
+          state.sound.pitch || 1,
+        );
+      } catch {
+        // 忽略桥接异常
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    currentTrack.id,
+    currentTrack.title,
+    currentTrack.artist,
+    currentTrack.album,
+    currentTrack.imageUrl,
+    currentTrack.duration,
+    state.isPlaying,
+    state.audioDuration,
+    state.sound.pitch,
+  ]);
+
+  useEffect(() => {
+    const win = window as typeof window & {
+      __moshengMediaAction?: (action: string, seekMs?: number) => void;
+    };
+    win.__moshengMediaAction = (action: string, seekMs?: number) => {
+      if (action === "play") {
+        if (!shouldPlayRef.current) dispatch({ type: "togglePlay" });
+      } else if (action === "pause") {
+        if (shouldPlayRef.current) dispatch({ type: "togglePlay" });
+      } else if (action === "next") {
+        dispatch({ type: "nextTrack", autoPlay: true });
+      } else if (action === "prev") {
+        dispatch({ type: "prevTrack", autoPlay: true });
+      } else if (action === "seek" && typeof seekMs === "number" && Number.isFinite(seekMs)) {
+        const seconds = Math.max(0, seekMs / 1000);
+        audioEngine.seek(seconds);
+        dispatch({ type: "setElapsed", elapsed: seconds });
+      }
+    };
+    return () => {
+      delete win.__moshengMediaAction;
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     const session = navigator.mediaSession;

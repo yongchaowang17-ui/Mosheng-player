@@ -71,17 +71,37 @@ export function LyricsPanel({ duration, large = false }: Props) {
   }, [clock]);
 
   useEffect(() => {
+    clock.setRate(state.sound.pitch || 1);
+  }, [clock, state.sound.pitch]);
+
+  useEffect(() => {
     clock.sync(state.elapsed * 1000, state.playbackStatus === "playing");
   }, [clock, parsed, state.elapsed, state.playbackStatus]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
     if (Date.now() < userScrollingUntilRef.current) return;
-    activeLineRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const container = containerRef.current;
+    const lineEl = activeLineRef.current;
+    if (!container || !lineEl) return;
+    // 滚到可视区偏上黄金位置（约 42%），比 scrollIntoView 更平滑且不带动外层滚动
+    const targetTop = Math.max(
+      0,
+      lineEl.offsetTop - container.clientHeight * 0.42 + lineEl.clientHeight * 0.5,
+    );
+    container.scrollTo({ top: targetTop, behavior: "smooth" });
   }, [activeIndex]);
 
   function handleUserScroll() {
     userScrollingUntilRef.current = Date.now() + 2600;
+  }
+
+  const activeStartElapsedRef = useRef<{ index: number; elapsedMs: number }>({ index: -1, elapsedMs: 0 });
+  if (activeStartElapsedRef.current.index !== activeIndex) {
+    activeStartElapsedRef.current = {
+      index: activeIndex,
+      elapsedMs: state.elapsed * 1000 + (parsed?.offset ?? 0),
+    };
   }
 
   function seekToLine(timeMs: number) {
@@ -96,11 +116,11 @@ export function LyricsPanel({ duration, large = false }: Props) {
   }
 
   if (loading && !lyricLines.length) {
-    return <p className="text-sm text-white/45">正在加载在线歌词…</p>;
+    return <p className="py-8 text-center text-sm text-white/45">正在加载在线歌词…</p>;
   }
 
   if (!lyricLines.length) {
-    return <p className="text-sm text-white/45">暂无歌词</p>;
+    return <p className="py-8 text-center text-sm text-white/45">暂无歌词</p>;
   }
 
   return (
@@ -109,8 +129,8 @@ export function LyricsPanel({ duration, large = false }: Props) {
       onWheel={handleUserScroll}
       onTouchStart={handleUserScroll}
       className={`lyrics-scroll ${
-        large ? "max-h-[56vh] space-y-2.5" : "max-h-[38vh] space-y-2.5 md:max-h-[44vh] md:space-y-3"
-      } overflow-y-auto py-8 pr-2`}
+        large ? "max-h-[56vh] space-y-2.5 py-10" : "h-full space-y-2.5 py-10 md:max-h-[44vh] md:space-y-3 md:py-12"
+      } overflow-y-auto px-2`}
       aria-busy={loading}
     >
       {lyricLines.map((line, lineIndex) => {
@@ -118,17 +138,18 @@ export function LyricsPanel({ duration, large = false }: Props) {
         const seekable = line.time >= 0;
         const distance = activeIndex >= 0 ? Math.abs(lineIndex - activeIndex) : 0;
 
-        // 计算当前歌词行的渐变推进百分比（0-100%）
-        let activeSweep = 100;
+        let sweepDurationMs = 3000;
+        let sweepDelayMs = 0;
         if (active && line.time >= 0) {
-          const currentMs = state.elapsed * 1000 - (parsed?.offset ?? 0);
           const nextLine = lyricLines[lineIndex + 1];
           const endMs =
             nextLine && nextLine.time > line.time
               ? nextLine.time
               : Math.max(line.time + 3200, duration * 1000);
-          const span = Math.max(800, endMs - line.time);
-          activeSweep = Math.max(0, Math.min(100, ((currentMs - line.time) / span) * 100));
+          const rate = state.sound.pitch || 1;
+          sweepDurationMs = Math.max(600, (endMs - line.time) / rate);
+          const startMs = activeStartElapsedRef.current.elapsedMs;
+          sweepDelayMs = Math.max(0, (startMs - line.time) / rate);
         }
 
         const inactiveOpacityClass =
@@ -136,11 +157,11 @@ export function LyricsPanel({ duration, large = false }: Props) {
             ? "text-white/55"
             : distance === 1
               ? lineIndex < activeIndex
-                ? "text-white/45"
-                : "text-white/40"
+                ? "text-white/46"
+                : "text-white/52"
               : distance === 2
-                ? "text-white/28 blur-[0.35px]"
-                : "text-white/18 blur-[0.7px]";
+                ? "text-white/30"
+                : "text-white/18";
 
         return (
           <button
@@ -149,26 +170,27 @@ export function LyricsPanel({ duration, large = false }: Props) {
             type="button"
             disabled={!seekable}
             onClick={() => seekToLine(line.time)}
-            className={`block w-full origin-left rounded-xl px-2 py-1 text-left leading-snug transition-all duration-300 ${
+            className={`lyric-line block w-full origin-center rounded-xl px-3 py-1.5 text-center leading-snug ${
               seekable ? "cursor-pointer hover:bg-white/[0.06] hover:text-white/85" : "cursor-default"
             } ${
+              active ? "lyric-line-active" : "lyric-line-inactive"
+            } ${
               large
-                ? `text-base leading-7 ${active ? "scale-[1.02] font-semibold" : inactiveOpacityClass}`
+                ? `text-base leading-7 ${active ? "font-semibold" : inactiveOpacityClass}`
                 : active
-                  ? "scale-[1.02] text-[20px] font-bold md:text-[23px]"
-                  : `text-[16.5px] font-medium md:text-[18.5px] ${inactiveOpacityClass}`
+                  ? "text-[20px] font-bold md:text-[23px]"
+                  : `text-[16px] font-medium md:text-[18px] ${inactiveOpacityClass}`
             }`}
           >
             <span
+              key={active ? `active-${lineIndex}-${line.time}` : undefined}
+              className={active ? "lyric-sweep-text" : undefined}
               style={
                 active
                   ? {
-                      backgroundImage: `linear-gradient(90deg, #ffffff 0%, #ffffff ${activeSweep.toFixed(1)}%, rgba(255, 255, 255, 0.34) ${Math.min(100, activeSweep + 14).toFixed(1)}%, rgba(255, 255, 255, 0.34) 100%)`,
-                      WebkitBackgroundClip: "text",
-                      backgroundClip: "text",
-                      color: "transparent",
-                      filter:
-                        "drop-shadow(0 0 14px color-mix(in srgb, var(--accent-dynamic) 42%, transparent))",
+                      animationDuration: `${Math.round(sweepDurationMs)}ms`,
+                      animationDelay: `-${Math.round(Math.min(sweepDurationMs, sweepDelayMs))}ms`,
+                      animationPlayState: state.playbackStatus === "playing" ? "running" : "paused",
                     }
                   : undefined
               }
@@ -177,8 +199,8 @@ export function LyricsPanel({ duration, large = false }: Props) {
             </span>
             {line.extended.length ? (
               <span
-                className={`mt-1 block text-sm font-normal transition-opacity duration-300 ${
-                  active ? "text-white/75" : "text-white/40"
+                className={`mt-1 block text-sm font-normal transition-opacity duration-500 ${
+                  active ? "text-white/75" : "text-white/38"
                 }`}
               >
                 {line.extended.join(" / ")}

@@ -6,7 +6,8 @@ export class LyricClock {
   private lines: LyricLine[] = [];
   private offset = 0;
   private rate = 1;
-  private currentMs = 0;
+  private anchorAudioMs = 0;
+  private anchorPerfMs = 0;
   private playing = false;
   private timer: number | null = null;
   private index = -1;
@@ -21,10 +22,9 @@ export class LyricClock {
   setLyric(lines: LyricLine[]): void {
     this.clearTimer();
     this.lines = [...lines].sort((a, b) => a.time - b.time);
-    this.currentMs = 0;
-    this.playing = false;
-    this.index = -1;
+    this.index = this.findIndex(this.currentAudioMs());
     this.emit();
+    if (this.playing) this.schedule();
   }
 
   setOffset(offset: number): void {
@@ -33,53 +33,60 @@ export class LyricClock {
   }
 
   setRate(rate: number): void {
+    const now = this.now();
+    this.anchorAudioMs = this.currentAudioMs(now);
+    this.anchorPerfMs = now;
     this.rate = Number.isFinite(rate) && rate > 0 ? rate : 1;
     this.resync();
   }
 
   sync(currentMs: number, playing: boolean): void {
-    const nextMs = Math.max(0, currentMs);
-    const jumped = Math.abs(nextMs - this.currentMs) > 400;
-    const stateChanged = playing !== this.playing;
-    this.currentMs = nextMs;
-    if (stateChanged) {
-      if (playing) this.play(nextMs);
-      else this.pause(nextMs);
-      return;
+    const nextMs = Math.max(0, Number.isFinite(currentMs) ? currentMs : 0);
+    const now = this.now();
+    this.anchorAudioMs = nextMs;
+    this.anchorPerfMs = now;
+    this.playing = playing;
+    this.updateIndex(nextMs);
+    if (playing) {
+      this.schedule();
+    } else {
+      this.clearTimer();
     }
-    if (!playing) {
-      this.updateIndex(nextMs);
-      return;
-    }
-    if (jumped) this.schedule();
   }
 
-  play(currentMs = this.currentMs): void {
-    this.currentMs = Math.max(0, currentMs);
-    this.playing = true;
-    this.updateIndex(this.currentMs);
-    this.schedule();
+  play(currentMs = this.currentAudioMs()): void {
+    this.sync(currentMs, true);
   }
 
-  pause(currentMs = this.currentMs): void {
-    this.currentMs = Math.max(0, currentMs);
-    this.playing = false;
-    this.clearTimer();
-    this.updateIndex(this.currentMs);
+  pause(currentMs = this.currentAudioMs()): void {
+    this.sync(currentMs, false);
   }
 
   seek(currentMs: number): void {
-    this.currentMs = Math.max(0, currentMs);
-    this.updateIndex(this.currentMs);
+    const nextMs = Math.max(0, Number.isFinite(currentMs) ? currentMs : 0);
+    const now = this.now();
+    this.anchorAudioMs = nextMs;
+    this.anchorPerfMs = now;
+    this.updateIndex(nextMs);
     if (this.playing) this.schedule();
     else this.emit();
   }
 
-  private effectiveTime(currentMs = this.currentMs): number {
+  private now(): number {
+    return typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+
+  private currentAudioMs(now = this.now()): number {
+    if (!this.playing) return this.anchorAudioMs;
+    return this.anchorAudioMs + Math.max(0, now - this.anchorPerfMs) * this.rate;
+  }
+
+  private effectiveTime(currentMs = this.currentAudioMs()): number {
     return currentMs + this.offset;
   }
 
   private findIndex(currentMs: number): number {
+    if (!this.lines.length) return -1;
     const effective = this.effectiveTime(currentMs);
     let low = 0;
     let high = this.lines.length - 1;
@@ -105,7 +112,8 @@ export class LyricClock {
   }
 
   private resync(): void {
-    this.updateIndex(this.currentMs);
+    const current = this.currentAudioMs();
+    this.updateIndex(current);
     if (this.playing) this.schedule();
   }
 
@@ -113,16 +121,16 @@ export class LyricClock {
     this.clearTimer();
     if (!this.playing || !this.lines.length) return;
 
-    const effective = this.effectiveTime();
+    const current = this.currentAudioMs();
+    const effective = this.effectiveTime(current);
     const next = this.lines.find((line) => line.time > effective);
     if (!next) return;
-    const delay = Math.max(0, (next.time - effective) / this.rate);
+    const delay = Math.max(16, Math.ceil((next.time - effective) / this.rate));
     if (typeof window === "undefined") return;
     this.timer = window.setTimeout(() => {
       this.timer = null;
       if (!this.playing) return;
-      this.currentMs += delay * this.rate;
-      this.updateIndex(this.currentMs);
+      this.updateIndex(this.currentAudioMs());
       this.schedule();
     }, delay);
   }

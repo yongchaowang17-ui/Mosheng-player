@@ -12,8 +12,11 @@ fn map_error(error: impl std::fmt::Display) -> String {
 pub fn player_load(
     player: State<'_, Arc<dyn AudioPlayer>>,
     source: AudioSource,
+    auto_play: Option<bool>,
 ) -> Result<(), String> {
-    player.load(source).map_err(map_error)
+    player
+        .load(source, auto_play.unwrap_or(false))
+        .map_err(map_error)
 }
 
 #[tauri::command]
@@ -21,6 +24,7 @@ pub fn player_load_asset(
     app: tauri::AppHandle,
     player: State<'_, Arc<dyn AudioPlayer>>,
     path: String,
+    auto_play: Option<bool>,
 ) -> Result<(), String> {
     let normalized = path.trim_start_matches('/');
     let asset = app
@@ -28,7 +32,7 @@ pub fn player_load_asset(
         .get(normalized.to_string())
         .ok_or_else(|| format!("未找到内置音频资源: {normalized}"))?;
     player
-        .load(AudioSource::Bytes { data: asset.bytes })
+        .load(AudioSource::Bytes { data: asset.bytes }, auto_play.unwrap_or(false))
         .map_err(map_error)
 }
 
@@ -49,7 +53,9 @@ pub fn player_load_bytes(
             })
             .unwrap_or_default(),
     };
-    player.load(AudioSource::Bytes { data }).map_err(map_error)
+    player
+        .load(AudioSource::Bytes { data }, false)
+        .map_err(map_error)
 }
 
 #[tauri::command]

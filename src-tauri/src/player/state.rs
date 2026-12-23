@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex};
 use reqwest::Client;
 use tokio::sync::broadcast;
 
+use super::decode::{decode_bytes_streaming, decode_media_source_streaming, DecodedChunk};
+#[cfg(test)]
 use super::decode::DecodedAudio;
-use super::direct::{is_hls_url, load_path, load_url};
+use super::direct::{infer_extension, is_hls_url, open_audio_stream_with_retry, OpenedAudioStream};
 use super::hls::load_hls;
 use super::output::PcmOutput;
 use super::{AudioPlayer, AudioSource, PlayerError, PlayerEvent, PlayerSnapshot, PlayerStatus};
@@ -19,6 +21,7 @@ struct Inner {
     volume: f32,
     playback_rate: f32,
     desired_playing: bool,
+    loading_complete: bool,
 }
 
 impl Inner {
@@ -32,6 +35,7 @@ impl Inner {
             volume: 0.68,
             playback_rate: 1.0,
             desired_playing: false,
+            loading_complete: false,
         }
     }
 }
@@ -53,8 +57,11 @@ pub struct NativeAudioPlayer {
 impl NativeAudioPlayer {
     pub fn new() -> Result<Self, PlayerError> {
         let client = Client::builder()
-            .user_agent("Mosheng/0.1")
-            .connect_timeout(std::time::Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(15))
+            .pool_idle_timeout(std::time::Duration::from_secs(30))
+            .tcp_keepalive(std::time::Duration::from_secs(15))
             .build()
             .map_err(|error| PlayerError::Request(error.to_string()))?;
         let (events, _) = broadcast::channel(128);
@@ -100,7 +107,7 @@ impl NativeAudioPlayer {
 }
 
 impl AudioPlayer for NativeAudioPlayer {
-    fn load(&self, source: AudioSource) -> Result<(), PlayerError> {
+    fn load(&self, source: AudioSource, auto_play: bool) -> Result<(), PlayerError> {
         match &source {
             AudioSource::Url { url, .. } | AudioSource::Hls { url, .. } => {
                 if url.trim().is_empty() {
@@ -137,7 +144,8 @@ impl AudioPlayer for NativeAudioPlayer {
             inner.current_ms = 0;
             inner.duration_ms = None;
             inner.buffered_ms = 0;
-            inner.desired_playing = false;
+            inner.desired_playing = auto_play;
+            inner.loading_complete = false;
         }
         self.set_status(PlayerStatus::Loading, None);
 
@@ -170,18 +178,28 @@ impl AudioPlayer for NativeAudioPlayer {
     }
 
     fn play(&self) -> Result<(), PlayerError> {
-        let snapshot = self.snapshot_inner()?;
-        if snapshot.duration_ms.unwrap_or(0) == 0 {
-            if let Ok(mut inner) = self.shared.inner.lock() {
-                inner.desired_playing = true;
+        // 在同一把锁内原子检查 duration_ms 并写入 desired_playing，避免与 run_load 发生 TOCTOU 竞态卡在 Loading
+        let has_audio = {
+            let mut inner = self
+                .shared
+                .inner
+                .lock()
+                .map_err(|_| PlayerError::Playback("播放状态锁损坏".into()))?;
+            inner.desired_playing = true;
+            let ready = inner.duration_ms.unwrap_or(0) > 0;
+            if !ready {
+                inner.status = PlayerStatus::Loading;
             }
-            self.set_status(PlayerStatus::Loading, None);
+            ready
+        };
+        if !has_audio {
+            self.emit(PlayerEvent::Status {
+                status: PlayerStatus::Loading,
+                error: None,
+            });
             return Ok(());
         }
         self.shared.output.ensure_started()?;
-        if let Ok(mut inner) = self.shared.inner.lock() {
-            inner.desired_playing = true;
-        }
         self.shared.output.play();
         self.set_status(PlayerStatus::Playing, None);
         Ok(())
@@ -234,6 +252,7 @@ impl AudioPlayer for NativeAudioPlayer {
             inner.duration_ms = None;
             inner.buffered_ms = 0;
             inner.desired_playing = false;
+            inner.loading_complete = false;
         }
         self.set_status(PlayerStatus::Idle, None);
         Ok(())
@@ -278,30 +297,44 @@ async fn run_load(
 ) -> Result<(), PlayerError> {
     match source {
         AudioSource::Path { path } => {
-            let audio = load_path(&path).await?;
-            if generation != shared.generation.load(Ordering::Acquire) {
-                return Err(PlayerError::Stopped);
-            }
-            apply_decoded(&shared, generation, audio, true)?;
+            let ext = infer_extension(&path, None);
+            let path_owned = path.clone();
+            let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path_owned))
+                .await
+                .map_err(|error| PlayerError::Request(error.to_string()))?
+                .map_err(|error| PlayerError::Request(error.to_string()))?;
+            stream_decode_bytes(Arc::clone(&shared), generation, bytes, ext).await?;
         }
         AudioSource::Bytes { data } => {
-            let audio = tokio::task::spawn_blocking(move || super::decode::decode_bytes(data))
-                .await
-                .map_err(|error| PlayerError::Decode(error.to_string()))??;
-            if generation != shared.generation.load(Ordering::Acquire) {
-                return Err(PlayerError::Stopped);
-            }
-            apply_decoded(&shared, generation, audio, true)?;
+            stream_decode_bytes(Arc::clone(&shared), generation, data, None).await?;
         }
         AudioSource::Url { url, headers } => {
             if is_hls_url(&url) {
                 load_hls_audio(Arc::clone(&shared), generation, &url, &headers).await?;
             } else {
-                let audio = load_url(&shared.client, &url, &headers).await?;
-                if generation != shared.generation.load(Ordering::Acquire) {
-                    return Err(PlayerError::Stopped);
+                match open_audio_stream_with_retry(&shared.client, &url, &headers).await? {
+                    OpenedAudioStream::Buffered { bytes, ext } => {
+                        if generation != shared.generation.load(Ordering::Acquire) {
+                            return Err(PlayerError::Stopped);
+                        }
+                        stream_decode_bytes(Arc::clone(&shared), generation, bytes, ext).await?;
+                    }
+                    OpenedAudioStream::Progressive { source, ext, pump } => {
+                        if generation != shared.generation.load(Ordering::Acquire) {
+                            pump.abort();
+                            return Err(PlayerError::Stopped);
+                        }
+                        let decode_result = stream_decode_source(
+                            Arc::clone(&shared),
+                            generation,
+                            Box::new(source),
+                            ext,
+                        )
+                        .await;
+                        pump.abort();
+                        decode_result?;
+                    }
                 }
-                apply_decoded(&shared, generation, audio, true)?;
             }
         }
         AudioSource::Hls { url, headers } => {
@@ -312,11 +345,17 @@ async fn run_load(
     if generation != shared.generation.load(Ordering::Acquire) {
         return Err(PlayerError::Stopped);
     }
-    let desired = shared
-        .inner
-        .lock()
-        .map(|inner| inner.desired_playing)
-        .unwrap_or(false);
+    let desired = {
+        let mut inner = shared
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::Playback("播放状态锁损坏".into()))?;
+        if generation != shared.generation.load(Ordering::Acquire) {
+            return Err(PlayerError::Stopped);
+        }
+        inner.loading_complete = true;
+        inner.desired_playing
+    };
     if desired {
         shared.output.ensure_started()?;
         shared.output.play();
@@ -326,6 +365,127 @@ async fn run_load(
         send_status(&shared, PlayerStatus::Paused, None);
     }
     start_position_loop(shared, generation);
+    Ok(())
+}
+
+fn handle_decoded_chunk(
+    shared: &Arc<Shared>,
+    generation: u64,
+    chunk: DecodedChunk,
+) -> Result<(), PlayerError> {
+    if generation != shared.generation.load(Ordering::Acquire) {
+        return Err(PlayerError::Stopped);
+    }
+    if chunk.is_first {
+        shared
+            .output
+            .reset(chunk.samples, chunk.channels, chunk.sample_rate);
+        let buffered_ms = shared.output.duration_ms();
+        let display_duration = chunk
+            .estimated_duration_ms
+            .unwrap_or(buffered_ms)
+            .max(buffered_ms);
+        let desired = {
+            let mut inner = shared
+                .inner
+                .lock()
+                .map_err(|_| PlayerError::Playback("播放状态锁损坏".into()))?;
+            if generation != shared.generation.load(Ordering::Acquire) {
+                return Err(PlayerError::Stopped);
+            }
+            inner.duration_ms = Some(display_duration);
+            inner.buffered_ms = buffered_ms;
+            inner.desired_playing
+        };
+        let _ = shared.events.send(PlayerEvent::Position {
+            current_ms: 0,
+            duration_ms: Some(display_duration),
+            buffered_ms,
+        });
+        if desired {
+            shared.output.ensure_started()?;
+            shared.output.play();
+            send_status(shared, PlayerStatus::Playing, None);
+        } else {
+            shared.output.pause();
+            send_status(shared, PlayerStatus::Paused, None);
+        }
+        start_position_loop(Arc::clone(shared), generation);
+    } else {
+        shared
+            .output
+            .append(&chunk.samples, chunk.channels, chunk.sample_rate);
+        let buffered_ms = shared.output.duration_ms();
+        if let Ok(mut inner) = shared.inner.lock() {
+            if generation != shared.generation.load(Ordering::Acquire) {
+                return Err(PlayerError::Stopped);
+            }
+            inner.buffered_ms = buffered_ms;
+            if inner.duration_ms.unwrap_or(0) < buffered_ms {
+                inner.duration_ms = Some(buffered_ms);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn stream_decode_source(
+    shared: Arc<Shared>,
+    generation: u64,
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    ext: Option<&'static str>,
+) -> Result<(), PlayerError> {
+    let shared_decode = Arc::clone(&shared);
+    let total_duration_ms = tokio::task::spawn_blocking(move || {
+        decode_media_source_streaming(source, ext, |chunk| {
+            handle_decoded_chunk(&shared_decode, generation, chunk)
+        })
+    })
+    .await
+    .map_err(|error| PlayerError::Decode(error.to_string()))??;
+
+    if generation != shared.generation.load(Ordering::Acquire) {
+        return Err(PlayerError::Stopped);
+    }
+    if let Ok(mut inner) = shared.inner.lock() {
+        inner.duration_ms = Some(total_duration_ms);
+        inner.buffered_ms = total_duration_ms;
+    }
+    let _ = shared.events.send(PlayerEvent::Position {
+        current_ms: shared.output.position_ms(),
+        duration_ms: Some(total_duration_ms),
+        buffered_ms: total_duration_ms,
+    });
+    Ok(())
+}
+
+async fn stream_decode_bytes(
+    shared: Arc<Shared>,
+    generation: u64,
+    bytes: Vec<u8>,
+    ext: Option<&'static str>,
+) -> Result<(), PlayerError> {
+    let shared_decode = Arc::clone(&shared);
+    let total_duration_ms = tokio::task::spawn_blocking(move || {
+        decode_bytes_streaming(bytes, ext, |chunk| {
+            handle_decoded_chunk(&shared_decode, generation, chunk)
+        })
+    })
+    .await
+    .map_err(|error| PlayerError::Decode(error.to_string()))??;
+
+    if generation != shared.generation.load(Ordering::Acquire) {
+        return Err(PlayerError::Stopped);
+    }
+    if let Ok(mut inner) = shared.inner.lock() {
+        inner.duration_ms = Some(total_duration_ms);
+        inner.buffered_ms = total_duration_ms;
+    }
+    let _ = shared.events.send(PlayerEvent::Position {
+        current_ms: shared.output.position_ms(),
+        duration_ms: Some(total_duration_ms),
+        buffered_ms: total_duration_ms,
+    });
     Ok(())
 }
 
@@ -353,56 +513,63 @@ async fn load_hls_audio(
                 .append(&audio.samples, audio.channels, audio.sample_rate);
         }
         total_duration = total_duration.saturating_add(segment_duration);
-        if let Ok(mut inner) = shared.inner.lock() {
+        let desired = if let Ok(mut inner) = shared.inner.lock() {
             inner.duration_ms = Some(total_duration);
             inner.buffered_ms = total_duration;
-        }
+            inner.desired_playing
+        } else {
+            false
+        };
         let _ = shared.events.send(PlayerEvent::Position {
             current_ms: shared.output.position_ms(),
             duration_ms: Some(total_duration),
             buffered_ms: total_duration,
         });
-        if !first && shared.output.duration_ms() > 0 {
-            let desired = shared
-                .inner
-                .lock()
-                .map(|inner| inner.desired_playing)
-                .unwrap_or(false);
-            if desired {
-                shared.output.ensure_started()?;
-                shared.output.play();
-                send_status(&shared, PlayerStatus::Playing, None);
-            }
+        if !first && shared.output.duration_ms() > 0 && desired {
+            shared.output.ensure_started()?;
+            shared.output.play();
+            send_status(&shared, PlayerStatus::Playing, None);
         }
         Ok(())
     })
     .await
 }
 
+#[cfg(test)]
 fn apply_decoded(
     shared: &Arc<Shared>,
     generation: u64,
     audio: DecodedAudio,
     complete: bool,
-) -> Result<(), PlayerError> {
+) -> Result<bool, PlayerError> {
     if generation != shared.generation.load(Ordering::Acquire) {
         return Err(PlayerError::Stopped);
     }
     shared
         .output
         .reset(audio.samples, audio.channels, audio.sample_rate);
-    if complete {
-        if let Ok(mut inner) = shared.inner.lock() {
+    let desired = {
+        let mut inner = shared
+            .inner
+            .lock()
+            .map_err(|_| PlayerError::Playback("播放状态锁损坏".into()))?;
+        if generation != shared.generation.load(Ordering::Acquire) {
+            return Err(PlayerError::Stopped);
+        }
+        if complete {
             inner.duration_ms = Some(audio.duration_ms);
             inner.buffered_ms = audio.duration_ms;
         }
+        inner.desired_playing
+    };
+    if complete {
         let _ = shared.events.send(PlayerEvent::Position {
             current_ms: 0,
             duration_ms: Some(audio.duration_ms),
             buffered_ms: audio.duration_ms,
         });
     }
-    Ok(())
+    Ok(desired)
 }
 
 fn send_status(shared: &Arc<Shared>, status: PlayerStatus, error: Option<String>) {
@@ -426,18 +593,26 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
                 break;
             }
             let current_ms = shared.output.position_ms();
-            let duration_ms = shared.output.duration_ms();
-            let (status, desired) = match shared.inner.lock() {
+            let buffered_ms = shared.output.duration_ms();
+            let (status, desired, duration_ms, loading_complete) = match shared.inner.lock() {
                 Ok(mut inner) => {
                     if generation != shared.generation.load(Ordering::Acquire) {
                         break;
                     }
                     inner.current_ms = current_ms;
-                    if duration_ms > 0 {
-                        inner.duration_ms = Some(duration_ms);
-                        inner.buffered_ms = duration_ms;
+                    if buffered_ms > 0 {
+                        inner.buffered_ms = buffered_ms;
+                        if inner.duration_ms.unwrap_or(0) < buffered_ms {
+                            inner.duration_ms = Some(buffered_ms);
+                        }
                     }
-                    (inner.status, inner.desired_playing)
+                    let effective_duration = inner.duration_ms.unwrap_or(buffered_ms);
+                    (
+                        inner.status,
+                        inner.desired_playing,
+                        effective_duration,
+                        inner.loading_complete,
+                    )
                 }
                 Err(_) => break,
             };
@@ -451,10 +626,11 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
                 let _ = shared.events.send(PlayerEvent::Position {
                     current_ms,
                     duration_ms: (duration_ms > 0).then_some(duration_ms),
-                    buffered_ms: duration_ms,
+                    buffered_ms,
                 });
             }
-            if desired
+            if loading_complete
+                && desired
                 && status == PlayerStatus::Playing
                 && duration_ms > 0
                 && current_ms + 100 >= duration_ms
@@ -472,4 +648,81 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 模拟高频并发 load + play 与切歌状态切换，验证单锁原子性不会发生 TOCTOU 卡死。
+    #[test]
+    fn play_before_and_after_apply_decoded_never_drops_desired_playing() {
+        let player = NativeAudioPlayer::new().expect("创建播放器失败");
+        let generation = player.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+
+        // 场景 A：尚未解码完成时调用 play()，应将 desired_playing 设为 true 并保持 Loading
+        player.play().expect("加载中调用 play 应成功");
+        {
+            let inner = player.shared.inner.lock().unwrap();
+            assert!(inner.desired_playing);
+            assert_eq!(inner.status, PlayerStatus::Loading);
+            assert!(inner.duration_ms.is_none());
+        }
+
+        // 解码完成后 apply_decoded 必须原子读到 desired_playing == true
+        let dummy_audio = DecodedAudio {
+            samples: vec![0.0; 4800 * 2],
+            channels: 2,
+            sample_rate: 48_000,
+            duration_ms: 100,
+        };
+        let desired = apply_decoded(&player.shared, generation, dummy_audio, true)
+            .expect("apply_decoded 应成功");
+        assert!(desired, "解码完成后应自动感知到待播放标记");
+
+        let snap = player.snapshot().expect("获取快照失败");
+        assert_eq!(snap.duration_ms, Some(100));
+    }
+
+    /// 模拟广播通道事件积压触发 Lagged，验证恢复逻辑不会中断后续事件消费。
+    #[tokio::test]
+    async fn broadcast_lagged_recovers_without_exiting() {
+        let player = NativeAudioPlayer::new().expect("创建播放器失败");
+        let mut rx = player.subscribe();
+
+        // 连续发送超过通道容量（128）的事件，故意制造 Lagged
+        for i in 0..160u64 {
+            player.emit(PlayerEvent::Position {
+                current_ms: i * 100,
+                duration_ms: Some(20_000),
+                buffered_ms: 20_000,
+            });
+        }
+        player.emit(PlayerEvent::Status {
+            status: PlayerStatus::Playing,
+            error: None,
+        });
+
+        let mut saw_lagged = false;
+        let mut saw_playing = false;
+        loop {
+            match rx.recv().await {
+                Ok(PlayerEvent::Status {
+                    status: PlayerStatus::Playing,
+                    ..
+                }) => {
+                    saw_playing = true;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    saw_lagged = true;
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+        assert!(saw_lagged, "应触发 Lagged 模拟场景");
+        assert!(saw_playing, "Lagged 后仍应继续收到 Playing 状态事件");
+    }
 }

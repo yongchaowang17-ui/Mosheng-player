@@ -198,6 +198,8 @@ export class SourceKernel {
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inFlight = new Map<string, Promise<ResolvedAudioSource>>();
   private readonly listeners = new Set<(event: SourceKernelEvent) => void>();
+  private readonly preferredRemoteByPlatform = new Map<string, string>();
+  private readonly failedRemoteUntil = new Map<string, number>();
 
   constructor(
     providers: SourceProvider[],
@@ -285,6 +287,24 @@ export class SourceKernel {
     return task;
   }
 
+  private orderedProviders(track: ResolvableTrack): SourceProvider[] {
+    const platformKey = track.sourceId ?? "default";
+    const preferredId = this.preferredRemoteByPlatform.get(platformKey);
+    const now = this.now();
+    return [...this.providers].sort((a, b) => {
+      if (a.kind !== "remote" || b.kind !== "remote") {
+        return b.priority - a.priority;
+      }
+      const aPreferred = a.id === preferredId ? 1 : 0;
+      const bPreferred = b.id === preferredId ? 1 : 0;
+      if (aPreferred !== bPreferred) return bPreferred - aPreferred;
+      const aFailed = (this.failedRemoteUntil.get(`${platformKey}:${a.id}`) ?? 0) > now ? 1 : 0;
+      const bFailed = (this.failedRemoteUntil.get(`${platformKey}:${b.id}`) ?? 0) > now ? 1 : 0;
+      if (aFailed !== bFailed) return aFailed - bFailed;
+      return b.priority - a.priority;
+    });
+  }
+
   private async resolveUncached(
     track: ResolvableTrack,
     options: ResolveSourceOptions,
@@ -294,8 +314,9 @@ export class SourceKernel {
   ): Promise<ResolvedAudioSource> {
     const errors: unknown[] = [];
     const timeoutMs = options.timeoutMs ?? this.options.timeoutMs ?? 8000;
+    const platformKey = track.sourceId ?? "default";
 
-    for (const provider of this.providers) {
+    for (const provider of this.orderedProviders(track)) {
       if (signal.aborted) throw abortError();
       try {
         const candidate = await withTimeout(
@@ -304,11 +325,22 @@ export class SourceKernel {
           signal,
         );
         const source = this.normalize(provider, candidate);
+        if (provider.kind === "remote") {
+          this.preferredRemoteByPlatform.set(platformKey, provider.id);
+          this.failedRemoteUntil.delete(`${platformKey}:${provider.id}`);
+        }
         this.setCached(key, source);
         this.emit({ type: "resolved", trackId: track.id, source });
         return source;
       } catch (error) {
         if (signal.aborted) throw abortError();
+        if (provider.kind === "remote") {
+          // 最近失败的音源降权 90 秒，避免每次切歌重复卡在失效源上
+          this.failedRemoteUntil.set(`${platformKey}:${provider.id}`, this.now() + 90_000);
+          if (this.preferredRemoteByPlatform.get(platformKey) === provider.id) {
+            this.preferredRemoteByPlatform.delete(platformKey);
+          }
+        }
         errors.push(error);
       }
     }
