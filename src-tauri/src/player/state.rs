@@ -32,7 +32,7 @@ impl Inner {
             current_ms: 0,
             duration_ms: None,
             buffered_ms: 0,
-            volume: 0.68,
+            volume: 1.0,
             playback_rate: 1.0,
             desired_playing: false,
             loading_complete: false,

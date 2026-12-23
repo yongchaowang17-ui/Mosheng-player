@@ -25,8 +25,8 @@ import { parseTime } from "../lib/color";
 import type { PlayMode, PlayerAction, PlayerState, SoundState, SourceConfig, Track, View } from "../types";
 
 const DEFAULT_SOUND: SoundState = {
-  volume: 0.68,
-  previousVolume: 0.68,
+  volume: 1.0,
+  previousVolume: 1.0,
   muted: false,
   eqOpen: false,
   bypass: false,
@@ -68,9 +68,23 @@ function loadSoundSettings(): SoundState {
     const savedPitch = Number(saved.pitch);
     const savedSpeed = Number(saved.surroundSpeed);
     const savedRadius = Number(saved.surroundRadius);
+    const savedVolume = Number(saved.volume);
+    const normalizedVolume = Number.isFinite(savedVolume)
+      ? Math.abs(savedVolume - 0.68) < 0.001
+        ? 1.0
+        : Math.min(1, Math.max(0, savedVolume))
+      : DEFAULT_SOUND.volume;
+    const savedPrevVolume = Number(saved.previousVolume);
+    const normalizedPrevVolume = Number.isFinite(savedPrevVolume)
+      ? Math.abs(savedPrevVolume - 0.68) < 0.001
+        ? 1.0
+        : Math.min(1, Math.max(0, savedPrevVolume))
+      : DEFAULT_SOUND.previousVolume;
     return {
       ...DEFAULT_SOUND,
       ...saved,
+      volume: normalizedVolume,
+      previousVolume: normalizedPrevVolume,
       eqOpen: false,
       eq: Array.isArray(saved.eq) && saved.eq.length === EQ_FREQUENCIES.length
         ? saved.eq.map((value) => Math.min(15, Math.max(-15, Number(value) || 0)))
@@ -317,7 +331,7 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         sound: {
           ...state.sound,
           muted,
-          volume: muted ? 0 : state.sound.previousVolume || 0.68,
+          volume: muted ? 0 : state.sound.previousVolume || 1.0,
         },
       };
     }

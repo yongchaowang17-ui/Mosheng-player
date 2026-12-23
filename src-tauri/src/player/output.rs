@@ -379,7 +379,7 @@ impl PcmOutput {
         Ok(Self {
             buffer: Arc::new(Mutex::new(PcmBuffer::new())),
             playing: Arc::new(AtomicBool::new(false)),
-            volume: Arc::new(AtomicU32::new((0.68f32).to_bits())),
+            volume: Arc::new(AtomicU32::new((1.0f32).to_bits())),
             rate: Arc::new(AtomicU32::new((1.0f32).to_bits())),
             effects: Arc::new(Mutex::new(EffectState::new(48_000))),
             stream_ready: AtomicBool::new(false),

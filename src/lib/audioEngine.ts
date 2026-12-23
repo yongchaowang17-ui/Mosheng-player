@@ -47,7 +47,7 @@ type NativePlayerEvent =
 type EventListener = (event: AudioEngineEvent) => void;
 
 const DEFAULT_SETTINGS: AudioSettings = {
-  volume: 0.68,
+  volume: 1.0,
   muted: false,
   eq: Array(EQ_FREQUENCIES.length).fill(0),
   bypass: false,
@@ -663,7 +663,7 @@ class TauriAudioEngine {
   applySettings(settings?: Partial<AudioSettings>): void {
     if (!settings) return;
     if (settings.volume !== undefined || settings.muted !== undefined) {
-      const volume = settings.muted ? 0 : settings.volume ?? 0.68;
+      const volume = settings.muted ? 0 : settings.volume ?? 1.0;
       void invoke("player_set_volume", { volume });
     }
     if (settings.pitch !== undefined) {

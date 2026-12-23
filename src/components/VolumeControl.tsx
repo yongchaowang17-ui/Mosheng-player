@@ -36,7 +36,7 @@ export function VolumeControl({ compact = false }: { compact?: boolean }) {
         step={0.01}
         value={muted ? 0 : volume}
         onChange={(event) => dispatch({ type: "setVolume", volume: Number(event.target.value) })}
-        className={`sound-range hidden lg:block ${compact ? "!w-20" : "!w-24"}`}
+        className={`sound-range hidden md:block ${compact ? "!w-20" : "!w-24"}`}
       />
     </div>
   );
