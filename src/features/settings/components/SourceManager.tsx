@@ -212,6 +212,8 @@ export function SourceManager() {
 
     if (toUpsert.length) {
       dispatch({ type: "upsertSources", sources: toUpsert });
+      // 导入后立即后台自动初始化并更新可用状态，无需用户手动点“检测”
+      void Promise.allSettled(toUpsert.map((source) => checkScriptSource(source)));
     }
 
     const summary: ImportSummary = { added, updated, skipped, failed };

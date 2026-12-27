@@ -126,9 +126,39 @@ function buildBody(options: LxRequestOptions): BodyInit | undefined {
   return undefined;
 }
 
+function hashScript(script: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < script.length; i += 1) {
+    hash ^= script.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${script.length}:${(hash >>> 0).toString(36)}`;
+}
+
+function createScopedGlobal(host: unknown): typeof globalThis {
+  const scoped: typeof globalThis = new Proxy(globalThis, {
+    get(target, prop) {
+      if (prop === "lx") return host;
+      if (prop === "globalThis") return scoped;
+      const value = Reflect.get(target, prop, target);
+      // 仅对无 prototype 的原生宿主方法（如 setTimeout / fetch / atob）绑定 target，
+      // 保留构造器与内置对象（Object / Promise / URL / Uint8Array 等）的静态属性与原型链。
+      if (typeof value === "function" && !("prototype" in value)) {
+        return value.bind(target);
+      }
+      return value;
+    },
+    has(target, prop) {
+      if (prop === "lx") return true;
+      return Reflect.has(target, prop);
+    },
+  });
+  return scoped;
+}
+
 export async function loadLxSource(spec: LxSourceSpec): Promise<LxSourceRuntime> {
   if (!spec.script && !spec.scriptUrl) throw new Error("音源脚本地址为空");
-  const cacheKey = `${spec.id}:${spec.scriptUrl ?? `inline:${spec.script?.length ?? 0}`}`;
+  const cacheKey = `${spec.id}:${spec.scriptUrl ?? `inline:${hashScript(spec.script ?? "")}`}`;
   const cached = runtimeLoads.get(cacheKey);
   if (cached) return cached;
 
@@ -190,6 +220,7 @@ export class LxSourceRuntime {
   readonly sources: Record<string, Record<string, unknown>> = {};
   private requestHandler: LxRequestHandler | null = null;
   private initialized = false;
+  private readyResolvers: Array<() => void> = [];
 
   constructor(
     private readonly spec: LxSourceSpec,
@@ -198,21 +229,34 @@ export class LxSourceRuntime {
     this.info = parseLxScriptInfo(script);
   }
 
+  private notifyHandlerRegistered(): void {
+    if (!this.readyResolvers.length) return;
+    const resolvers = this.readyResolvers.splice(0, this.readyResolvers.length);
+    for (const resolve of resolvers) resolve();
+  }
+
   async initialize(): Promise<void> {
     if (this.initialized) return;
-    const previousLx = (globalThis as typeof globalThis & { lx?: unknown }).lx;
     const host = this.createHost();
-    (globalThis as typeof globalThis & { lx?: unknown }).lx = host;
-    try {
-      const execute = new Function(this.script);
-      execute();
-      if (!this.requestHandler) {
-        throw new Error("音源未注册 request 处理器，请确认脚本已调用 lx.on()");
-      }
-      this.initialized = true;
-    } finally {
-      (globalThis as typeof globalThis & { lx?: unknown }).lx = previousLx;
+    const scopedGlobal = createScopedGlobal(host);
+    // 将专属 host 注入脚本的词法作用域（lx 与 globalThis），避免多脚本并发初始化踩踏全局，
+    // 并确保脚本在后续异步回调（如 musicUrl 内访问 globalThis.lx.utils）时始终有效。
+    const execute = new Function("lx", "globalThis", this.script);
+    execute(host, scopedGlobal);
+
+    if (!this.requestHandler) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 3000);
+        this.readyResolvers.push(() => {
+          window.clearTimeout(timer);
+          resolve();
+        });
+      });
     }
+    if (!this.requestHandler) {
+      throw new Error("音源未注册 request 处理器，请确认脚本已调用 lx.on()");
+    }
+    this.initialized = true;
   }
 
   async requestMusicUrl(
@@ -339,6 +383,7 @@ export class LxSourceRuntime {
           return Promise.reject(new Error(`不支持的事件: ${eventName}`));
         }
         runtime.requestHandler = handler;
+        runtime.notifyHandlerRegistered();
         return Promise.resolve();
       },
       send(eventName: string, data: Record<string, unknown>) {

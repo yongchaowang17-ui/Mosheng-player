@@ -13,6 +13,7 @@ import { isTauriRuntime, request as httpRequest } from "../lib/http";
 import { addListeningSeconds, incrementListeningPlays } from "../lib/listeningStats";
 import { loadPreferredQuality } from "../lib/playbackPrefs";
 import { audioEngine, EQ_FREQUENCIES } from "../lib/audioEngine";
+import { loadLxSource } from "../lib/lxSourceRuntime";
 import { EQ_PRESETS, REVERB_MODES, type ReverbMode } from "../lib/soundEffects";
 import {
   CacheSourceProvider,
@@ -648,6 +649,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const sourceResolverRef = useRef(sourceResolver);
   sourceResolverRef.current = sourceResolver;
+
+  // 应用启动或导入/启用音源脚本后，立即后台静默预热初始化，避免首次点播才初始化导致概率失败
+  useEffect(() => {
+    const enabledScripts = state.sources.filter(
+      (source) => source.enabled && source.kind === "script" && (source.script || source.scriptUrl),
+    );
+    if (!enabledScripts.length) return;
+    void Promise.allSettled(
+      enabledScripts.map((source) =>
+        loadLxSource({
+          id: source.id,
+          name: source.name,
+          script: source.script,
+          scriptUrl: source.scriptUrl,
+        }),
+      ),
+    );
+  }, [state.sources]);
 
   useEffect(() => {
     return audioEngine.subscribe((event) => {
