@@ -28,6 +28,11 @@ jobs:
             artifacts: |
               src-tauri/target/release/bundle/appimage/*.AppImage
               src-tauri/target/release/bundle/deb/*.deb
+          - platform: macos
+            os: macos-latest
+            build_args: --bundles dmg
+            artifacts: |
+              src-tauri/target/release/bundle/dmg/*.dmg
 
     steps:
       - name: Checkout
