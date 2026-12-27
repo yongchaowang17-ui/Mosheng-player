@@ -7,13 +7,14 @@ use futures_util::{StreamExt, TryStreamExt};
 use reqwest::Client;
 use url::Url;
 
-use super::decode::{decode_bytes, DecodedAudio};
+use super::decode::{decode_bytes_streaming, DecodedChunk};
 use super::direct::{build_headers, fetch_bytes};
 use super::PlayerError;
 
 #[derive(Debug, Clone)]
 struct HlsSegment {
     url: Url,
+    #[allow(dead_code)]
     duration_ms: u64,
     media_sequence: u64,
 }
@@ -37,10 +38,10 @@ pub async fn load_hls<F>(
     client: &Client,
     playlist_url: &str,
     headers: &HashMap<String, String>,
-    mut on_audio: F,
+    mut on_chunk: F,
 ) -> Result<(), PlayerError>
 where
-    F: FnMut(DecodedAudio, u64) -> Result<(), PlayerError>,
+    F: FnMut(DecodedChunk) -> Result<(), PlayerError>,
 {
     let request_headers = build_headers(headers)?;
     let master_url =
@@ -128,18 +129,30 @@ where
                         payload.extend_from_slice(init);
                     }
                     payload.extend_from_slice(&decrypted);
-                    let audio = tokio::task::spawn_blocking(move || decode_bytes(payload))
-                        .await
-                        .map_err(|error| PlayerError::Decode(error.to_string()))??;
-                    Ok::<_, PlayerError>((index, audio, segment.duration_ms))
+                    Ok::<_, PlayerError>((index, payload))
                 }
             })
             .buffered(3);
 
         tokio::pin!(downloads);
         while let Some(result) = downloads.try_next().await? {
-            let (_index, audio, duration_ms) = result;
-            on_audio(audio, duration_ms)?;
+            let (_index, payload) = result;
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<DecodedChunk>(4);
+            let decode_task = tokio::task::spawn_blocking(move || {
+                decode_bytes_streaming(payload, None, |chunk| {
+                    tx.blocking_send(chunk).map_err(|_| PlayerError::Stopped)
+                })
+            });
+            while let Some(chunk) = rx.recv().await {
+                if let Err(err) = on_chunk(chunk) {
+                    drop(rx);
+                    let _ = decode_task.await;
+                    return Err(err);
+                }
+            }
+            decode_task
+                .await
+                .map_err(|error| PlayerError::Decode(error.to_string()))??;
         }
 
         if let Some(sequence) = batch_last_sequence {

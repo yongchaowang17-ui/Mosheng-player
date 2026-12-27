@@ -58,10 +58,11 @@ impl NativeAudioPlayer {
     pub fn new() -> Result<Self, PlayerError> {
         let client = Client::builder()
             .user_agent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(8))
             .read_timeout(std::time::Duration::from_secs(15))
             .pool_idle_timeout(std::time::Duration::from_secs(30))
             .tcp_keepalive(std::time::Duration::from_secs(15))
+            .tcp_nodelay(true)
             .build()
             .map_err(|error| PlayerError::Request(error.to_string()))?;
         let (events, _) = broadcast::channel(128);
@@ -299,11 +300,11 @@ async fn run_load(
         AudioSource::Path { path } => {
             let ext = infer_extension(&path, None);
             let path_owned = path.clone();
-            let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path_owned))
+            let file = tokio::task::spawn_blocking(move || std::fs::File::open(&path_owned))
                 .await
                 .map_err(|error| PlayerError::Request(error.to_string()))?
                 .map_err(|error| PlayerError::Request(error.to_string()))?;
-            stream_decode_bytes(Arc::clone(&shared), generation, bytes, ext).await?;
+            stream_decode_source(Arc::clone(&shared), generation, Box::new(file), ext).await?;
         }
         AudioSource::Bytes { data } => {
             stream_decode_bytes(Arc::clone(&shared), generation, data, None).await?;
@@ -313,11 +314,12 @@ async fn run_load(
                 load_hls_audio(Arc::clone(&shared), generation, &url, &headers).await?;
             } else {
                 match open_audio_stream_with_retry(&shared.client, &url, &headers).await? {
-                    OpenedAudioStream::Buffered { bytes, ext } => {
+                    OpenedAudioStream::File { file, ext } => {
                         if generation != shared.generation.load(Ordering::Acquire) {
                             return Err(PlayerError::Stopped);
                         }
-                        stream_decode_bytes(Arc::clone(&shared), generation, bytes, ext).await?;
+                        stream_decode_source(Arc::clone(&shared), generation, Box::new(file), ext)
+                            .await?;
                     }
                     OpenedAudioStream::Progressive { source, ext, pump } => {
                         if generation != shared.generation.load(Ordering::Acquire) {
@@ -416,7 +418,8 @@ fn handle_decoded_chunk(
             .output
             .append(&chunk.samples, chunk.channels, chunk.sample_rate);
         let buffered_ms = shared.output.duration_ms();
-        if let Ok(mut inner) = shared.inner.lock() {
+        let current_ms = shared.output.position_ms();
+        let resume_from_buffering = if let Ok(mut inner) = shared.inner.lock() {
             if generation != shared.generation.load(Ordering::Acquire) {
                 return Err(PlayerError::Stopped);
             }
@@ -424,6 +427,16 @@ fn handle_decoded_chunk(
             if inner.duration_ms.unwrap_or(0) < buffered_ms {
                 inner.duration_ms = Some(buffered_ms);
             }
+            inner.status == PlayerStatus::Buffering
+                && inner.desired_playing
+                && buffered_ms >= current_ms.saturating_add(300)
+        } else {
+            false
+        };
+        if resume_from_buffering {
+            shared.output.ensure_started()?;
+            shared.output.play();
+            send_status(shared, PlayerStatus::Playing, None);
         }
     }
     Ok(())
@@ -495,42 +508,14 @@ async fn load_hls_audio(
     url: &str,
     headers: &std::collections::HashMap<String, String>,
 ) -> Result<(), PlayerError> {
-    let mut first = true;
-    let mut total_duration = 0u64;
-    load_hls(&shared.client, url, headers, |audio, segment_duration| {
+    let mut sent_first = false;
+    load_hls(&shared.client, url, headers, |mut chunk| {
         if generation != shared.generation.load(Ordering::Acquire) {
             return Err(PlayerError::Stopped);
         }
-        if first {
-            shared
-                .output
-                .reset(audio.samples, audio.channels, audio.sample_rate);
-            first = false;
-            start_position_loop(Arc::clone(&shared), generation);
-        } else {
-            shared
-                .output
-                .append(&audio.samples, audio.channels, audio.sample_rate);
-        }
-        total_duration = total_duration.saturating_add(segment_duration);
-        let desired = if let Ok(mut inner) = shared.inner.lock() {
-            inner.duration_ms = Some(total_duration);
-            inner.buffered_ms = total_duration;
-            inner.desired_playing
-        } else {
-            false
-        };
-        let _ = shared.events.send(PlayerEvent::Position {
-            current_ms: shared.output.position_ms(),
-            duration_ms: Some(total_duration),
-            buffered_ms: total_duration,
-        });
-        if !first && shared.output.duration_ms() > 0 && desired {
-            shared.output.ensure_started()?;
-            shared.output.play();
-            send_status(&shared, PlayerStatus::Playing, None);
-        }
-        Ok(())
+        chunk.is_first = !sent_first;
+        sent_first = true;
+        handle_decoded_chunk(&shared, generation, chunk)
     })
     .await
 }
@@ -628,6 +613,17 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
                     duration_ms: (duration_ms > 0).then_some(duration_ms),
                     buffered_ms,
                 });
+            }
+            if !loading_complete
+                && desired
+                && status == PlayerStatus::Playing
+                && buffered_ms > 0
+                && current_ms.saturating_add(80) >= buffered_ms
+            {
+                // 弱网下播放追上已解码缓冲末尾：切入 Buffering 等待新数据到达后自动恢复
+                shared.output.pause();
+                send_status(&shared, PlayerStatus::Buffering, None);
+                continue;
             }
             if loading_complete
                 && desired

@@ -219,13 +219,33 @@ export class LxSourceRuntime {
     source: string,
     musicInfo: Record<string, unknown>,
     quality: string,
+    signal?: AbortSignal,
   ): Promise<string> {
     if (!this.requestHandler) throw new Error("音源尚未初始化");
-    const result = await this.requestHandler({
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const callPromise = this.requestHandler({
       source,
       action: "musicUrl",
       info: { musicInfo, type: quality },
     });
+    const result = signal
+      ? await new Promise<unknown>((resolve, reject) => {
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          signal.addEventListener("abort", onAbort, { once: true });
+          callPromise.then(
+            (value) => {
+              signal.removeEventListener("abort", onAbort);
+              resolve(value);
+            },
+            (error) => {
+              signal.removeEventListener("abort", onAbort);
+              reject(error);
+            },
+          );
+        })
+      : await callPromise;
     if (typeof result !== "string" || !/^https?:\/\//.test(result)) {
       throw new Error("音源未返回有效的播放 URL");
     }
@@ -278,8 +298,8 @@ export class LxSourceRuntime {
         callback: (error: Error | null, response?: LxResponse | null, body?: unknown) => void,
       ) {
         const controller = new AbortController();
-        const timeout = options.response_timeout ?? options.timeout ?? 15_000;
-        const timer = window.setTimeout(() => controller.abort(), Math.min(timeout, 30_000));
+        const timeout = options.response_timeout ?? options.timeout ?? 10_000;
+        const timer = window.setTimeout(() => controller.abort(), Math.min(timeout, 12_000));
         void httpRequest(url, {
           method: (options.method ?? "get").toUpperCase(),
           headers: options.headers,

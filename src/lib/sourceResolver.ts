@@ -168,6 +168,7 @@ export class ScriptSourceProvider implements SourceProvider {
   async resolve(
     track: ResolvableTrack,
     options: ResolveSourceOptions,
+    signal: AbortSignal,
   ): Promise<SourceCandidate> {
     if (!track.sourceId || !track.musicInfo) {
       throw new Error(`曲目缺少音源 ID: ${track.id}`);
@@ -177,6 +178,7 @@ export class ScriptSourceProvider implements SourceProvider {
       track.sourceId,
       track.musicInfo,
       options.quality ?? "128k",
+      signal,
     );
     return {
       url,
@@ -305,6 +307,131 @@ export class SourceKernel {
     });
   }
 
+  private async tryProvider(
+    provider: SourceProvider,
+    track: ResolvableTrack,
+    options: ResolveSourceOptions,
+    quality: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<ResolvedAudioSource> {
+    const platformKey = track.sourceId ?? "default";
+    try {
+      const candidate = await withTimeout(
+        provider.resolve(track, { ...options, quality }, signal),
+        timeoutMs,
+        signal,
+      );
+      const source = this.normalize(provider, candidate);
+      if (provider.kind === "remote") {
+        this.preferredRemoteByPlatform.set(platformKey, provider.id);
+        this.failedRemoteUntil.delete(`${platformKey}:${provider.id}`);
+      }
+      return source;
+    } catch (error) {
+      if (signal.aborted) throw abortError();
+      if (provider.kind === "remote") {
+        // 最近失败的音源降权 90 秒，避免每次切歌重复卡在失效源上
+        this.failedRemoteUntil.set(`${platformKey}:${provider.id}`, this.now() + 90_000);
+        if (this.preferredRemoteByPlatform.get(platformKey) === provider.id) {
+          this.preferredRemoteByPlatform.delete(platformKey);
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async raceRemoteProviders(
+    providers: SourceProvider[],
+    track: ResolvableTrack,
+    options: ResolveSourceOptions,
+    quality: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+    errors: unknown[],
+  ): Promise<ResolvedAudioSource | null> {
+    if (providers.length === 0) return null;
+    if (providers.length === 1) {
+      try {
+        return await this.tryProvider(providers[0], track, options, quality, timeoutMs, signal);
+      } catch (error) {
+        if (signal.aborted) throw abortError();
+        errors.push(error);
+        return null;
+      }
+    }
+
+    // 分阶段并发竞速（Hedged Request）：
+    // 先发首选音源，若 1.2s 内未返回或提前失败，立即并发拉起其余可用音源竞速，谁先成功用谁。
+    const raceController = new AbortController();
+    const onOuterAbort = () => raceController.abort(signal.reason);
+    signal.addEventListener("abort", onOuterAbort, { once: true });
+
+    const [primary, ...backups] = providers;
+    return new Promise<ResolvedAudioSource | null>((resolve, reject) => {
+      let settled = false;
+      let backupsStarted = false;
+      let pending = 1;
+      let hedgeTimer = 0;
+
+      const finish = (cb: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (hedgeTimer) window.clearTimeout(hedgeTimer);
+        signal.removeEventListener("abort", onOuterAbort);
+        raceController.abort();
+        cb();
+      };
+
+      const startProvider = (provider: SourceProvider, isPrimary: boolean) => {
+        void this.tryProvider(
+          provider,
+          track,
+          options,
+          quality,
+          timeoutMs,
+          raceController.signal,
+        ).then(
+          (source) => {
+            finish(() => resolve(source));
+          },
+          (error) => {
+            if (signal.aborted) {
+              finish(() => reject(abortError()));
+              return;
+            }
+            if (!settled) {
+              errors.push(error);
+            }
+            pending -= 1;
+            if (isPrimary && !backupsStarted && !settled) {
+              startBackups();
+            }
+            if (pending === 0 && !settled) {
+              finish(() => resolve(null));
+            }
+          },
+        );
+      };
+
+      const startBackups = () => {
+        if (backupsStarted || settled) return;
+        backupsStarted = true;
+        if (hedgeTimer) {
+          window.clearTimeout(hedgeTimer);
+          hedgeTimer = 0;
+        }
+        pending += backups.length;
+        for (const backup of backups) {
+          startProvider(backup, false);
+        }
+      };
+
+      hedgeTimer = window.setTimeout(startBackups, 1200);
+      startProvider(primary, true);
+    });
+  }
+
   private async resolveUncached(
     track: ResolvableTrack,
     options: ResolveSourceOptions,
@@ -314,34 +441,37 @@ export class SourceKernel {
   ): Promise<ResolvedAudioSource> {
     const errors: unknown[] = [];
     const timeoutMs = options.timeoutMs ?? this.options.timeoutMs ?? 8000;
-    const platformKey = track.sourceId ?? "default";
+    const ordered = this.orderedProviders(track);
+    const nonRemoteProviders = ordered.filter((provider) => provider.kind !== "remote");
+    const remoteProviders = ordered.filter((provider) => provider.kind === "remote");
 
-    for (const provider of this.orderedProviders(track)) {
+    for (const provider of nonRemoteProviders) {
       if (signal.aborted) throw abortError();
       try {
-        const candidate = await withTimeout(
-          provider.resolve(track, { ...options, quality }, signal),
-          timeoutMs,
-          signal,
-        );
-        const source = this.normalize(provider, candidate);
-        if (provider.kind === "remote") {
-          this.preferredRemoteByPlatform.set(platformKey, provider.id);
-          this.failedRemoteUntil.delete(`${platformKey}:${provider.id}`);
-        }
+        const source = await this.tryProvider(provider, track, options, quality, timeoutMs, signal);
         this.setCached(key, source);
         this.emit({ type: "resolved", trackId: track.id, source });
         return source;
       } catch (error) {
         if (signal.aborted) throw abortError();
-        if (provider.kind === "remote") {
-          // 最近失败的音源降权 90 秒，避免每次切歌重复卡在失效源上
-          this.failedRemoteUntil.set(`${platformKey}:${provider.id}`, this.now() + 90_000);
-          if (this.preferredRemoteByPlatform.get(platformKey) === provider.id) {
-            this.preferredRemoteByPlatform.delete(platformKey);
-          }
-        }
         errors.push(error);
+      }
+    }
+
+    if (remoteProviders.length > 0) {
+      const raced = await this.raceRemoteProviders(
+        remoteProviders,
+        track,
+        options,
+        quality,
+        timeoutMs,
+        signal,
+        errors,
+      );
+      if (raced) {
+        this.setCached(key, raced);
+        this.emit({ type: "resolved", trackId: track.id, source: raced });
+        return raced;
       }
     }
 

@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -47,6 +49,13 @@ class MediaPlaybackService : Service() {
     const val EXTRA_RATE = "rate"
 
     @Volatile
+    var isSessionActive: Boolean = false
+      private set
+
+    @Volatile
+    private var activeInstance: MediaPlaybackService? = null
+
+    @Volatile
     private var webViewRef: WeakReference<WebView>? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -63,6 +72,9 @@ class MediaPlaybackService : Service() {
       }
       mainHandler.post {
         try {
+          // 确保退后台时被系统或 WryActivity 暂停的 WebView 立刻恢复执行 JS 控制回调
+          view.onResume()
+          view.resumeTimers()
           view.evaluateJavascript(js, null)
         } catch (_: Throwable) {
         }
@@ -80,6 +92,24 @@ class MediaPlaybackService : Service() {
       durationMs: Long,
       rate: Float,
     ) {
+      val instance = activeInstance
+      if (instance != null) {
+        // 服务已在运行：直接内存同步，彻底规避 Android 12+ 后台 startForegroundService 限制
+        mainHandler.post {
+          instance.applyUpdate(
+            nextTitle = title.takeIf { it.isNotBlank() } ?: "墨声 Mosheng",
+            nextArtist = artist,
+            nextAlbum = album.takeIf { it.isNotBlank() } ?: "墨声 Mosheng",
+            nextArtworkUrl = artworkUrl,
+            nextPlaying = isPlaying,
+            nextPositionMs = positionMs.coerceAtLeast(0L),
+            nextDurationMs = durationMs.coerceAtLeast(0L),
+            nextRate = rate.coerceIn(0.5f, 2.0f),
+          )
+        }
+        return
+      }
+
       val intent = Intent(context, MediaPlaybackService::class.java).apply {
         action = ACTION_UPDATE
         putExtra(EXTRA_TITLE, title)
@@ -105,6 +135,7 @@ class MediaPlaybackService : Service() {
   private lateinit var mediaSession: MediaSession
   private lateinit var notificationManager: NotificationManager
   private val artworkExecutor = Executors.newSingleThreadExecutor()
+  private var receiverRegistered = false
 
   private var currentTitle = "墨声 Mosheng"
   private var currentArtist = ""
@@ -117,18 +148,48 @@ class MediaPlaybackService : Service() {
   private var playbackRate = 1.0f
   private var foregroundStarted = false
 
+  // 使用动态 BroadcastReceiver 接收通知栏按钮点击，绕开 Android 12+ 暂停后后台启动 Service 限制
+  private val controlReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      handleControlAction(intent?.action)
+    }
+  }
+
   override fun onCreate() {
     super.onCreate()
+    activeInstance = this
+    isSessionActive = true
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     ensureChannel()
+
+    val filter = IntentFilter().apply {
+      addAction(ACTION_PLAY)
+      addAction(ACTION_PAUSE)
+      addAction(ACTION_TOGGLE)
+      addAction(ACTION_NEXT)
+      addAction(ACTION_PREV)
+      addAction(ACTION_STOP)
+    }
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(controlReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        @Suppress("UnspecifiedRegisterReceiverFlag")
+        registerReceiver(controlReceiver, filter)
+      }
+      receiverRegistered = true
+    } catch (_: Throwable) {
+    }
 
     mediaSession = MediaSession(this, "MoshengMediaSession").apply {
       setCallback(object : MediaSession.Callback() {
         override fun onPlay() {
+          optimisticSetPlaying(true)
           dispatchToWeb("play")
         }
 
         override fun onPause() {
+          optimisticSetPlaying(false)
           dispatchToWeb("pause")
         }
 
@@ -141,10 +202,13 @@ class MediaPlaybackService : Service() {
         }
 
         override fun onSeekTo(pos: Long) {
-          dispatchToWeb("seek", pos.coerceAtLeast(0L))
+          positionMs = pos.coerceAtLeast(0L)
+          syncMediaSessionAndNotification()
+          dispatchToWeb("seek", positionMs)
         }
 
         override fun onStop() {
+          optimisticSetPlaying(false)
           dispatchToWeb("pause")
         }
       })
@@ -152,41 +216,85 @@ class MediaPlaybackService : Service() {
     }
   }
 
-  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    when (intent?.action) {
-      ACTION_PLAY -> dispatchToWeb("play")
-      ACTION_PAUSE -> dispatchToWeb("pause")
-      ACTION_TOGGLE -> dispatchToWeb(if (isPlaying) "pause" else "play")
+  private fun optimisticSetPlaying(playing: Boolean) {
+    if (isPlaying == playing) return
+    isPlaying = playing
+    syncMediaSessionAndNotification()
+  }
+
+  private fun handleControlAction(action: String?) {
+    when (action) {
+      ACTION_PLAY -> {
+        optimisticSetPlaying(true)
+        dispatchToWeb("play")
+      }
+      ACTION_PAUSE -> {
+        optimisticSetPlaying(false)
+        dispatchToWeb("pause")
+      }
+      ACTION_TOGGLE -> {
+        val nextPlaying = !isPlaying
+        optimisticSetPlaying(nextPlaying)
+        dispatchToWeb(if (nextPlaying) "play" else "pause")
+      }
       ACTION_NEXT -> dispatchToWeb("next")
       ACTION_PREV -> dispatchToWeb("prev")
       ACTION_STOP -> {
         isPlaying = false
+        isSessionActive = false
         stopForegroundCompat(true)
         stopSelf()
       }
+    }
+  }
+
+  private fun applyUpdate(
+    nextTitle: String,
+    nextArtist: String,
+    nextAlbum: String,
+    nextArtworkUrl: String,
+    nextPlaying: Boolean,
+    nextPositionMs: Long,
+    nextDurationMs: Long,
+    nextRate: Float,
+  ) {
+    isSessionActive = true
+    isPlaying = nextPlaying
+    positionMs = nextPositionMs
+    durationMs = nextDurationMs
+    playbackRate = nextRate
+
+    currentTitle = nextTitle
+    currentArtist = nextArtist
+    currentAlbum = nextAlbum
+
+    if (nextArtworkUrl != currentArtworkUrl) {
+      currentArtworkUrl = nextArtworkUrl
+      currentArtwork = null
+      if (nextArtworkUrl.startsWith("http://") || nextArtworkUrl.startsWith("https://")) {
+        fetchArtworkAsync(nextArtworkUrl)
+      }
+    }
+
+    syncMediaSessionAndNotification()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_PLAY, ACTION_PAUSE, ACTION_TOGGLE, ACTION_NEXT, ACTION_PREV, ACTION_STOP -> {
+        handleControlAction(intent.action)
+      }
       ACTION_UPDATE -> {
-        val nextTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "墨声 Mosheng"
-        val nextArtist = intent.getStringExtra(EXTRA_ARTIST) ?: ""
-        val nextAlbum = intent.getStringExtra(EXTRA_ALBUM)?.takeIf { it.isNotBlank() } ?: "墨声 Mosheng"
-        val nextArtworkUrl = intent.getStringExtra(EXTRA_ARTWORK) ?: ""
-        isPlaying = intent.getBooleanExtra(EXTRA_PLAYING, false)
-        positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
-        durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L).coerceAtLeast(0L)
-        playbackRate = intent.getFloatExtra(EXTRA_RATE, 1.0f).coerceIn(0.5f, 2.0f)
-
-        currentTitle = nextTitle
-        currentArtist = nextArtist
-        currentAlbum = nextAlbum
-
-        if (nextArtworkUrl != currentArtworkUrl) {
-          currentArtworkUrl = nextArtworkUrl
-          currentArtwork = null
-          if (nextArtworkUrl.startsWith("http://") || nextArtworkUrl.startsWith("https://")) {
-            fetchArtworkAsync(nextArtworkUrl)
-          }
-        }
-
-        syncMediaSessionAndNotification()
+        applyUpdate(
+          nextTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "墨声 Mosheng",
+          nextArtist = intent.getStringExtra(EXTRA_ARTIST) ?: "",
+          nextAlbum = intent.getStringExtra(EXTRA_ALBUM)?.takeIf { it.isNotBlank() } ?: "墨声 Mosheng",
+          nextArtworkUrl = intent.getStringExtra(EXTRA_ARTWORK) ?: "",
+          nextPlaying = intent.getBooleanExtra(EXTRA_PLAYING, false),
+          nextPositionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L),
+          nextDurationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L).coerceAtLeast(0L),
+          nextRate = intent.getFloatExtra(EXTRA_RATE, 1.0f).coerceIn(0.5f, 2.0f),
+        )
       }
     }
     return START_NOT_STICKY
@@ -299,12 +407,12 @@ class MediaPlaybackService : Service() {
     }
   }
 
-  private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
-    val intent = Intent(this, MediaPlaybackService::class.java).apply {
-      this.action = action
+  private fun broadcastActionIntent(action: String, requestCode: Int): PendingIntent {
+    val intent = Intent(action).apply {
+      setPackage(packageName)
     }
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    return PendingIntent.getService(this, requestCode, intent, flags)
+    return PendingIntent.getBroadcast(this, requestCode, intent, flags)
   }
 
   private fun buildNotification(): Notification {
@@ -321,7 +429,7 @@ class MediaPlaybackService : Service() {
     val prevAction = Notification.Action.Builder(
       Icon.createWithResource(this, android.R.drawable.ic_media_previous),
       "上一首",
-      serviceActionIntent(ACTION_PREV, 101),
+      broadcastActionIntent(ACTION_PREV, 101),
     ).build()
 
     val toggleAction = Notification.Action.Builder(
@@ -330,13 +438,13 @@ class MediaPlaybackService : Service() {
         if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
       ),
       if (isPlaying) "暂停" else "播放",
-      serviceActionIntent(ACTION_TOGGLE, 102),
+      broadcastActionIntent(ACTION_TOGGLE, 102),
     ).build()
 
     val nextAction = Notification.Action.Builder(
       Icon.createWithResource(this, android.R.drawable.ic_media_next),
       "下一首",
-      serviceActionIntent(ACTION_NEXT, 103),
+      broadcastActionIntent(ACTION_NEXT, 103),
     ).build()
 
     val style = Notification.MediaStyle()
@@ -369,6 +477,17 @@ class MediaPlaybackService : Service() {
   }
 
   override fun onDestroy() {
+    if (receiverRegistered) {
+      try {
+        unregisterReceiver(controlReceiver)
+      } catch (_: Throwable) {
+      }
+      receiverRegistered = false
+    }
+    if (activeInstance === this) {
+      activeInstance = null
+    }
+    isSessionActive = false
     mediaSession.isActive = false
     mediaSession.release()
     artworkExecutor.shutdownNow()

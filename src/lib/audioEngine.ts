@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isPageResource, isTauriRuntime, request as httpRequest } from "./http";
+import { isPageResource, isTauriRuntime } from "./http";
 import { getReverbMode, type ReverbMode } from "./soundEffects";
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -361,29 +361,8 @@ class BrowserAudioEngine {
     let playableUrl = url;
     if (/^https?:\/\//i.test(url)) {
       const target = new URL(url, window.location.href);
-      if (target.origin !== window.location.origin) {
-        if (isTauriRuntime()) {
-          const controller = new AbortController();
-          this.fetchController = controller;
-          try {
-            const response = await httpRequest(url, {
-              connectTimeout: 15_000,
-              signal: controller.signal,
-            });
-            if (!response.ok) throw new Error(`音频请求失败: ${response.status}`);
-            playableUrl = URL.createObjectURL(await response.blob());
-            this.objectUrl = playableUrl;
-          } catch (error) {
-            if (controller.signal.aborted) {
-              throw new DOMException("Aborted", "AbortError");
-            }
-            playableUrl = url;
-          } finally {
-            if (this.fetchController === controller) this.fetchController = null;
-          }
-        } else {
-          playableUrl = `${window.location.origin}/__proxy/audio?target=${encodeURIComponent(url)}`;
-        }
+      if (target.origin !== window.location.origin && !isTauriRuntime()) {
+        playableUrl = `${window.location.origin}/__proxy/audio?target=${encodeURIComponent(url)}`;
       }
     }
     if (requestId !== this.requestId) {
@@ -614,7 +593,14 @@ class TauriAudioEngine {
         await invoke("player_load_asset", { path: assetPath, autoPlay });
         return;
       } catch {
-        // 开发模式下 Vite 资源未打入二进制包，回退到 fetch + player_load_bytes
+        // 开发模式下 Vite 资源未打入二进制包：HTTP 资源直接走原生流式加载，无需整首读入内存
+        if (/^https?:\/\//i.test(absoluteUrl)) {
+          await invoke("player_load", {
+            source: { kind: "url", url: absoluteUrl, headers: {} },
+            autoPlay,
+          });
+          return;
+        }
       }
     }
     if (absoluteUrl.startsWith("blob:") || isPageResource(absoluteUrl)) {

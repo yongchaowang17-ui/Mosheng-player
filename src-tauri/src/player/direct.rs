@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -149,11 +149,10 @@ pub async fn fetch_bytes(
 }
 
 struct PipeInner {
-    queue: VecDeque<u8>,
+    data: Vec<u8>,
     eof: bool,
     cancelled: bool,
     error: Option<String>,
-    total_written: usize,
 }
 
 struct StreamPipe {
@@ -164,13 +163,16 @@ struct StreamPipe {
 
 impl StreamPipe {
     fn new(byte_len: Option<u64>) -> Self {
+        let initial_cap = byte_len
+            .and_then(|len| usize::try_from(len).ok())
+            .map(|len| len.min(2 * 1024 * 1024))
+            .unwrap_or(64 * 1024);
         Self {
             state: Mutex::new(PipeInner {
-                queue: VecDeque::with_capacity(64 * 1024),
+                data: Vec::with_capacity(initial_cap),
                 eof: false,
                 cancelled: false,
                 error: None,
-                total_written: 0,
             }),
             condvar: Condvar::new(),
             byte_len,
@@ -182,13 +184,12 @@ impl StreamPipe {
         if inner.cancelled {
             return Ok(false);
         }
-        if inner.total_written.saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
+        if inner.data.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
             inner.error = Some("音频文件过大".into());
             self.condvar.notify_all();
             return Err("音频文件过大".into());
         }
-        inner.total_written = inner.total_written.saturating_add(chunk.len());
-        inner.queue.extend(chunk.iter().copied());
+        inner.data.extend_from_slice(chunk);
         self.condvar.notify_all();
         Ok(true)
     }
@@ -215,8 +216,18 @@ impl StreamPipe {
     }
 }
 
+/// 可 Seek 的渐进式 HTTP 音频流：
+/// - 顺序读取（MP3/FLAC/OGG/WAV/AAC 以及 faststart M4A）只需到达首批字节即刻边下边播；
+/// - 支持向前/向后 Seek（例如 MP4 `moov` 解析、MP3/FLAC 头回溯探测），未到达位置自动等待下载推进。
 pub struct ProgressiveHttpSource {
     pipe: Arc<StreamPipe>,
+    pos: usize,
+}
+
+impl ProgressiveHttpSource {
+    fn new(pipe: Arc<StreamPipe>) -> Self {
+        Self { pipe, pos: 0 }
+    }
 }
 
 impl Drop for ProgressiveHttpSource {
@@ -236,22 +247,18 @@ impl Read for ProgressiveHttpSource {
             .lock()
             .map_err(|_| std::io::Error::other("流缓冲锁损坏"))?;
         loop {
-            if !inner.queue.is_empty() {
-                let mut count = 0;
-                while count < buf.len() {
-                    let Some(byte) = inner.queue.pop_front() else {
-                        break;
-                    };
-                    buf[count] = byte;
-                    count += 1;
-                }
-                return Ok(count);
-            }
             if inner.cancelled {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "音频流已取消",
                 ));
+            }
+            if self.pos < inner.data.len() {
+                let avail = inner.data.len() - self.pos;
+                let count = avail.min(buf.len());
+                buf[..count].copy_from_slice(&inner.data[self.pos..self.pos + count]);
+                self.pos += count;
+                return Ok(count);
             }
             if let Some(error) = &inner.error {
                 return Err(std::io::Error::other(error.clone()));
@@ -265,7 +272,10 @@ impl Read for ProgressiveHttpSource {
                 .wait_timeout(inner, STREAM_CHUNK_TIMEOUT)
                 .map_err(|_| std::io::Error::other("流缓冲等待失败"))?;
             inner = guard;
-            if timeout.timed_out() && inner.queue.is_empty() && !inner.eof && inner.error.is_none()
+            if timeout.timed_out()
+                && self.pos >= inner.data.len()
+                && !inner.eof
+                && inner.error.is_none()
             {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
@@ -277,17 +287,69 @@ impl Read for ProgressiveHttpSource {
 }
 
 impl Seek for ProgressiveHttpSource {
-    fn seek(&mut self, _pos: SeekFrom) -> std::io::Result<u64> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "流式音频不支持 seek",
-        ))
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let target: i128 = match pos {
+            SeekFrom::Start(offset) => i128::from(offset),
+            SeekFrom::Current(delta) => (self.pos as i128) + i128::from(delta),
+            SeekFrom::End(delta) => {
+                let total_len = if let Some(len) = self.pipe.byte_len {
+                    len
+                } else {
+                    let mut inner = self
+                        .pipe
+                        .state
+                        .lock()
+                        .map_err(|_| std::io::Error::other("流缓冲锁损坏"))?;
+                    while !inner.eof && !inner.cancelled && inner.error.is_none() {
+                        let (guard, timeout) = self
+                            .pipe
+                            .condvar
+                            .wait_timeout(inner, STREAM_CHUNK_TIMEOUT)
+                            .map_err(|_| std::io::Error::other("流缓冲等待失败"))?;
+                        inner = guard;
+                        if timeout.timed_out()
+                            && !inner.eof
+                            && !inner.cancelled
+                            && inner.error.is_none()
+                        {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "音频流读取超时",
+                            ));
+                        }
+                    }
+                    if inner.cancelled {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::Interrupted,
+                            "音频流已取消",
+                        ));
+                    }
+                    if let Some(error) = &inner.error {
+                        return Err(std::io::Error::other(error.clone()));
+                    }
+                    inner.data.len() as u64
+                };
+                i128::from(total_len) + i128::from(delta)
+            }
+        };
+
+        if target < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "非法的负向音频 Seek 偏移",
+            ));
+        }
+        let next_pos = usize::try_from(target).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "音频 Seek 偏移越界")
+        })?;
+        self.pos = next_pos;
+        Ok(self.pos as u64)
     }
 }
 
 impl MediaSource for ProgressiveHttpSource {
     fn is_seekable(&self) -> bool {
-        false
+        true
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -301,13 +363,15 @@ pub enum OpenedAudioStream {
         ext: Option<&'static str>,
         pump: tokio::task::JoinHandle<()>,
     },
-    Buffered {
-        bytes: Vec<u8>,
+    File {
+        file: std::fs::File,
         ext: Option<&'static str>,
     },
 }
 
-/// 打开网络音频流：MP3/FLAC/OGG/WAV/AAC 直接边下载边解码秒播；M4A/本地文件走完整缓冲解码。
+/// 打开音频流：
+/// - HTTP/HTTPS：全格式（含 M4A/MP4/MP3/FLAC/OGG/WAV/AAC）统一走可 Seek 渐进式边下边播；
+/// - 本地 file://：直接打开 `std::fs::File` 作为 `MediaSource` 流式解码，零整文件读入内存。
 pub async fn open_audio_stream_with_retry(
     client: &Client,
     url: &str,
@@ -321,8 +385,15 @@ pub async fn open_audio_stream_with_retry(
         )));
     }
     if parsed.scheme() == "file" {
-        let (bytes, ext) = fetch_bytes_once(client, url, headers).await?;
-        return Ok(OpenedAudioStream::Buffered { bytes, ext });
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| PlayerError::InvalidSource("无法读取本地文件".into()))?;
+        let ext = infer_extension(url, None);
+        let file = tokio::task::spawn_blocking(move || std::fs::File::open(path))
+            .await
+            .map_err(|error| PlayerError::Request(error.to_string()))?
+            .map_err(|error| PlayerError::Request(error.to_string()))?;
+        return Ok(OpenedAudioStream::File { file, ext });
     }
 
     let request_headers = build_headers(headers)?;
@@ -330,7 +401,7 @@ pub async fn open_audio_stream_with_retry(
     let mut opened_response = None;
     for attempt in 0..3 {
         let result = tokio::time::timeout(
-            Duration::from_secs(15),
+            Duration::from_secs(8),
             client
                 .get(parsed.clone())
                 .headers(request_headers.clone())
@@ -343,10 +414,13 @@ pub async fn open_audio_stream_with_retry(
                 break;
             }
             Ok(Ok(response)) => {
-                last_error = Some(PlayerError::Request(format!(
-                    "音频请求返回 {}",
-                    response.status()
-                )));
+                let status = response.status();
+                let err = PlayerError::Request(format!("音频请求返回 {status}"));
+                // 明确的 4xx（除 408/429）不可通过重试恢复，立刻失败避免白等
+                if status.is_client_error() && status.as_u16() != 408 && status.as_u16() != 429 {
+                    return Err(err);
+                }
+                last_error = Some(err);
             }
             Ok(Err(error)) => {
                 last_error = Some(PlayerError::Request(error.to_string()));
@@ -356,7 +430,7 @@ pub async fn open_audio_stream_with_retry(
             }
         }
         if attempt < 2 {
-            let backoff_ms = if attempt == 0 { 300 } else { 700 };
+            let backoff_ms = if attempt == 0 { 250 } else { 600 };
             tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
         }
     }
@@ -371,31 +445,6 @@ pub async fn open_audio_stream_with_retry(
         .map(|s| s.to_owned());
     let ext = infer_extension(url, content_type.as_deref());
     let byte_len = response.content_length();
-
-    // M4A/MP4 容器（moov atom 可能在末尾）需要 seekable MediaSource，完整拉取后流式解码
-    if ext == Some("m4a") {
-        let mut data = Vec::with_capacity(
-            byte_len
-                .and_then(|len| usize::try_from(len).ok())
-                .map(|len| len.min(MAX_AUDIO_BYTES))
-                .unwrap_or(0),
-        );
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, stream.next())
-            .await
-            .map_err(|_| PlayerError::Request("音频流读取超时".into()))?
-        {
-            let chunk = chunk.map_err(|error| PlayerError::Request(error.to_string()))?;
-            if data.len().saturating_add(chunk.len()) > MAX_AUDIO_BYTES {
-                return Err(PlayerError::Request("音频文件过大".into()));
-            }
-            data.extend_from_slice(&chunk);
-        }
-        if data.is_empty() {
-            return Err(PlayerError::Request("音频响应内容为空".into()));
-        }
-        return Ok(OpenedAudioStream::Buffered { bytes: data, ext });
-    }
 
     let pipe = Arc::new(StreamPipe::new(byte_len));
     let pump_pipe = Arc::clone(&pipe);
@@ -435,7 +484,7 @@ pub async fn open_audio_stream_with_retry(
     });
 
     Ok(OpenedAudioStream::Progressive {
-        source: ProgressiveHttpSource { pipe },
+        source: ProgressiveHttpSource::new(pipe),
         ext,
         pump,
     })
@@ -605,5 +654,40 @@ mod tests {
 
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
         assert!(decoded.duration_ms > 0);
+    }
+
+    #[test]
+    fn progressive_source_supports_seek_and_streaming_reads() {
+        let pipe = Arc::new(StreamPipe::new(Some(10)));
+        let writer = Arc::clone(&pipe);
+        let producer = std::thread::spawn(move || {
+            writer.push(b"01234").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            writer.push(b"56789").unwrap();
+            writer.finish();
+        });
+
+        let mut source = ProgressiveHttpSource::new(pipe);
+        assert!(source.is_seekable());
+        assert_eq!(source.byte_len(), Some(10));
+
+        // 顺序读取前 4 字节
+        let mut head = [0u8; 4];
+        source.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"0123");
+
+        // 向前 Seek 到末尾附近（此时第二块尚未到达，read 应自动等待）
+        assert_eq!(source.seek(SeekFrom::End(-3)).unwrap(), 7);
+        let mut tail = [0u8; 3];
+        source.read_exact(&mut tail).unwrap();
+        assert_eq!(&tail, b"789");
+
+        // 向后 Seek 回到开头再次读取
+        assert_eq!(source.seek(SeekFrom::Start(2)).unwrap(), 2);
+        let mut mid = [0u8; 4];
+        source.read_exact(&mut mid).unwrap();
+        assert_eq!(&mid, b"2345");
+
+        producer.join().unwrap();
     }
 }

@@ -640,7 +640,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         );
       return new SourceKernel(
         [new LocalSourceProvider(), new CacheSourceProvider(), ...remoteProviders],
-        { timeoutMs: 15_000 },
+        { timeoutMs: 8_000 },
       );
     },
     [state.sources],
@@ -768,6 +768,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [state.playbackStatus, currentTrackKey]);
+
+  // 播放稳定后静默预解析下一首的播放 URL，切歌时直接命中内存缓存秒开
+  useEffect(() => {
+    if (state.playbackStatus !== "playing") return;
+    if (state.playMode === "repeat-one" || state.playMode === "shuffle") return;
+    if (TRACKS.length <= 1) return;
+    if (state.playMode === "order" && state.currentIndex >= TRACKS.length - 1) return;
+
+    const nextTrack = TRACKS[(state.currentIndex + 1) % TRACKS.length];
+    if (!nextTrack || !nextTrack.sourceId || !nextTrack.musicInfo) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void sourceResolverRef.current
+        .resolve(
+          nextTrack,
+          { quality: loadPreferredQuality() },
+          controller.signal,
+        )
+        .catch(() => {
+          // 静默预解析失败不打扰用户
+        });
+    }, 2500);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [state.playbackStatus, state.currentIndex, state.playMode]);
 
   // 同步系统 MediaSession 与安卓原生媒体通知/灵动岛（小米澎湃超级岛、锁屏卡片与耳机按键）
   useEffect(() => {

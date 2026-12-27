@@ -10,6 +10,7 @@ use symphonia::default::{get_codecs, get_probe};
 
 use super::PlayerError;
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct DecodedAudio {
     pub samples: Vec<f32>,
@@ -28,10 +29,12 @@ pub struct DecodedChunk {
     pub is_first: bool,
 }
 
+#[cfg(test)]
 pub fn decode_bytes(bytes: Vec<u8>) -> Result<DecodedAudio, PlayerError> {
     decode_bytes_with_hint(bytes, None)
 }
 
+#[cfg(test)]
 pub fn decode_bytes_with_hint(
     bytes: Vec<u8>,
     extension: Option<&str>,
@@ -138,7 +141,7 @@ where
         total_frames = total_frames.saturating_add(frame_count as u64);
 
         let threshold_frames = if !sent_first {
-            (sample_rate as usize / 3).max(4096)
+            (sample_rate as usize / 5).max(4096)
         } else {
             sample_rate as usize
         };
@@ -191,6 +194,7 @@ where
     decode_media_source_streaming(source, extension, on_chunk)
 }
 
+#[cfg(test)]
 pub fn decode_media_source_with_hint(
     source: Box<dyn MediaSource>,
     extension: Option<&str>,
