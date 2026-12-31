@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { persistTracks, TRACKS } from "../data/tracks";
+import { findDownloadedFilePath, loadDownloadHistory } from "../lib/downloadHistory";
 import { isTauriRuntime, request as httpRequest } from "../lib/http";
 import { addListeningSeconds, incrementListeningPlays } from "../lib/listeningStats";
 import { loadPreferredQuality } from "../lib/playbackPrefs";
@@ -155,6 +156,34 @@ function loadLibrary() {
 }
 
 const PLAY_MODE_ORDER: PlayMode[] = ["repeat-all", "repeat-one", "shuffle", "order"];
+const RESUME_STORAGE_KEY = "mosheng.resume.v1";
+
+function loadResumePosition(trackId: string | undefined): number {
+  if (typeof window === "undefined" || !trackId) return 0;
+  try {
+    const raw = window.localStorage.getItem(RESUME_STORAGE_KEY);
+    if (!raw) return 0;
+    const saved = JSON.parse(raw) as { trackId?: string; elapsed?: number };
+    if (saved.trackId === trackId && Number.isFinite(saved.elapsed) && (saved.elapsed ?? 0) > 1) {
+      return Math.max(0, saved.elapsed!);
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
+function saveResumePosition(trackId: string, elapsed: number): void {
+  if (typeof window === "undefined" || !trackId) return;
+  try {
+    window.localStorage.setItem(
+      RESUME_STORAGE_KEY,
+      JSON.stringify({ trackId, elapsed: Math.max(0, Math.floor(elapsed)) }),
+    );
+  } catch {
+    // ignore
+  }
+}
 
 function loadPlayMode(): PlayMode {
   if (typeof window === "undefined") return "repeat-all";
@@ -173,6 +202,7 @@ const restoredIndex = initialLibrary.currentTrackId
   : -1;
 const initialIndex = restoredIndex >= 0 ? restoredIndex : 0;
 const initialTrack = TRACKS[initialIndex];
+const initialResumeElapsed = loadResumePosition(initialTrack?.id);
 
 const initialState: PlayerState = {
   view: "home",
@@ -184,7 +214,7 @@ const initialState: PlayerState = {
   isLocalFallback: false,
   query: "",
   queueOpen: false,
-  elapsed: 0,
+  elapsed: initialResumeElapsed,
   audioDuration: 0,
   playbackStatus: "idle",
   playbackError: null,
@@ -658,6 +688,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const endedHandledKeyRef = useRef<string | null>(null);
   const currentTrackIdRef = useRef(currentTrack.id);
   currentTrackIdRef.current = currentTrack.id;
+  const elapsedRef = useRef(state.elapsed);
+  elapsedRef.current = state.elapsed;
+  const pendingResumeSeekRef = useRef<{ trackKey: string; seconds: number } | null>(
+    initialResumeElapsed > 1 && initialTrack
+      ? { trackKey: `${initialTrack.id}:0`, seconds: initialResumeElapsed }
+      : null,
+  );
+  const lastSavedResumeAtRef = useRef(0);
 
   const clearAutoRecoveryTimer = () => {
     if (autoRecoveryTimerRef.current !== null) {
@@ -811,20 +849,53 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     });
 
     void Promise.resolve(audioEngine.pause())
-      .then(() => {
-        if (cancelled) return null;
-        return sourceResolverRef.current.resolve(
+      .then(async () => {
+        if (cancelled) return;
+        const quality = loadPreferredQuality();
+        const isOnlineTrack = Boolean(currentTrack.sourceId && currentTrack.musicInfo);
+        const cacheKey = isOnlineTrack ? `${currentTrack.id}:${quality}` : undefined;
+        const autoPlay = shouldPlayRef.current;
+
+        // 优先命中本地已下载文件或持久化磁盘缓存：零音源解析、零网络拉取，直接流式秒播
+        if (!forceRefreshRef.current && isTauriRuntime()) {
+          const downloadedPath = findDownloadedFilePath(currentTrack.id);
+          const cachedPath = downloadedPath ?? (cacheKey ? await audioEngine.getCachedPath(cacheKey) : null);
+          if (cancelled) return;
+          if (cachedPath) {
+            try {
+              await audioEngine.loadLocalPath(cachedPath, autoPlay);
+              if (cancelled) return;
+              loadedTrackKeyRef.current = currentTrackKey;
+              const pendingSeek = pendingResumeSeekRef.current;
+              if (pendingSeek && pendingSeek.trackKey === currentTrackKey) {
+                pendingResumeSeekRef.current = null;
+                audioEngine.seek(pendingSeek.seconds);
+              }
+              if (!shouldPlayRef.current) {
+                if (autoPlay) await audioEngine.pause();
+                dispatch({ type: "setPlaybackStatus", status: "paused" });
+              }
+              return;
+            } catch {
+              // 本地缓存/下载文件可能已被用户手动删除，无缝回退到网络源
+            }
+          }
+        }
+
+        const source = await sourceResolverRef.current.resolve(
           currentTrack,
-          { quality: loadPreferredQuality(), isRefresh: forceRefreshRef.current },
+          { quality, isRefresh: forceRefreshRef.current },
           controller.signal,
         );
-      })
-      .then(async (source) => {
         if (cancelled || !source) return;
-        const autoPlay = shouldPlayRef.current;
-        await audioEngine.load(source.url, source.crossOrigin, autoPlay);
+        await audioEngine.load(source.url, source.crossOrigin, autoPlay, cacheKey);
         if (cancelled) return;
         loadedTrackKeyRef.current = currentTrackKey;
+        const pendingSeek = pendingResumeSeekRef.current;
+        if (pendingSeek && pendingSeek.trackKey === currentTrackKey) {
+          pendingResumeSeekRef.current = null;
+          audioEngine.seek(pendingSeek.seconds);
+        }
         if (shouldPlayRef.current) {
           // Tauri 原生内核已通过 load(..., autoPlay) 原子设置自动播放，仅在非 Tauri 或状态变化时补调 play
           if (!isTauriRuntime() || !autoPlay) {
@@ -878,6 +949,31 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       surroundRadius: state.sound.surroundRadius,
     });
   }, [state.sound]);
+
+  // 断点续播：每 3 秒节流保存播放进度，暂停/切歌/退后台时立即落盘
+  useEffect(() => {
+    const now = Date.now();
+    if (!state.isPlaying || now - lastSavedResumeAtRef.current >= 3000) {
+      lastSavedResumeAtRef.current = now;
+      saveResumePosition(currentTrack.id, state.elapsed);
+    }
+  }, [currentTrack.id, state.elapsed, state.isPlaying]);
+
+  useEffect(() => {
+    const flushResume = () => {
+      saveResumePosition(currentTrackIdRef.current, elapsedRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushResume();
+    };
+    window.addEventListener("pagehide", flushResume);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      flushResume();
+      window.removeEventListener("pagehide", flushResume);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   // 仅在真实播放中累计听歌时长（每 5 秒落盘一次，暂停时零唤醒）与累计听歌首数
   const countedPlayKeyRef = useRef<string | null>(null);
@@ -1101,6 +1197,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         ...state.favorites,
         ...state.playHistory,
         ...state.customLists.flatMap((list) => list.trackIds),
+        ...loadDownloadHistory().map((item) => item.id),
       ]);
       persistTracks(pinnedIds);
     } catch {

@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { HeartIcon, ListIcon, SettingsIcon } from "../../../components/Icons";
+import { DownloadIcon, HeartIcon, ListIcon, SettingsIcon } from "../../../components/Icons";
 import { SectionHeader } from "../../../components/common/SectionHeader";
+import { useDownloadHistory } from "../../../lib/downloadHistory";
 import { formatListeningDuration, useListeningStats } from "../../../lib/listeningStats";
 import { usePlayer } from "../../../state/player";
 import { LibraryCollections, type CollectionTab } from "./LibraryCollections";
@@ -9,6 +10,7 @@ export function ProfileView() {
   const { state, dispatch } = usePlayer();
   const [activeTab, setActiveTab] = useState<CollectionTab>("favorites");
   const stats = useListeningStats();
+  const downloads = useDownloadHistory();
 
   return (
     <section className="h-full overflow-y-auto px-4 pb-44 pt-[calc(var(--safe-top)+18px)] md:px-12 md:pb-28 md:pt-20">
@@ -47,40 +49,58 @@ export function ProfileView() {
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-3">
+        <div className="mt-3 grid grid-cols-3 gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={() => setActiveTab("favorites")}
-            className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition active:scale-[0.98] ${
+            className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left transition active:scale-[0.98] sm:gap-3 sm:p-4 ${
               activeTab === "favorites"
                 ? "border-[var(--accent-dynamic)]/45 bg-[var(--accent-dynamic)]/12"
                 : "border-white/[0.08] bg-white/[0.045] hover:bg-white/[0.08]"
             }`}
           >
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#fa586a]/20 text-[#fa586a]">
-              <HeartIcon className="h-5 w-5" fill="currentColor" stroke="currentColor" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#fa586a]/20 text-[#fa586a] sm:h-10 sm:w-10">
+              <HeartIcon className="h-4 w-4 sm:h-5 sm:w-5" fill="currentColor" stroke="currentColor" />
             </div>
             <div className="min-w-0">
-              <div className="truncate text-sm font-semibold text-white">我喜欢</div>
-              <div className="mt-0.5 text-xs text-white/50">{state.favorites.length} 首歌曲</div>
+              <div className="truncate text-xs font-semibold text-white sm:text-sm">我喜欢</div>
+              <div className="mt-0.5 truncate text-[11px] text-white/50 sm:text-xs">{state.favorites.length} 首</div>
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("lists")}
-            className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition active:scale-[0.98] ${
+            className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left transition active:scale-[0.98] sm:gap-3 sm:p-4 ${
               activeTab === "lists"
                 ? "border-[var(--accent-dynamic)]/45 bg-[var(--accent-dynamic)]/12"
                 : "border-white/[0.08] bg-white/[0.045] hover:bg-white/[0.08]"
             }`}
           >
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.1] text-white/85">
-              <ListIcon className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.1] text-white/85 sm:h-10 sm:w-10">
+              <ListIcon className="h-4 w-4 sm:h-5 sm:w-5" />
             </div>
             <div className="min-w-0">
-              <div className="truncate text-sm font-semibold text-white">我的歌单</div>
-              <div className="mt-0.5 text-xs text-white/50">{state.customLists.length} 个歌单</div>
+              <div className="truncate text-xs font-semibold text-white sm:text-sm">我的歌单</div>
+              <div className="mt-0.5 truncate text-[11px] text-white/50 sm:text-xs">{state.customLists.length} 个</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("downloads")}
+            className={`flex items-center gap-2.5 rounded-2xl border p-3.5 text-left transition active:scale-[0.98] sm:gap-3 sm:p-4 ${
+              activeTab === "downloads"
+                ? "border-[var(--accent-dynamic)]/45 bg-[var(--accent-dynamic)]/12"
+                : "border-white/[0.08] bg-white/[0.045] hover:bg-white/[0.08]"
+            }`}
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-400/18 text-emerald-300 sm:h-10 sm:w-10">
+              <DownloadIcon className="h-4 w-4 sm:h-5 sm:w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-white sm:text-sm">下载记录</div>
+              <div className="mt-0.5 truncate text-[11px] text-white/50 sm:text-xs">{downloads.length} 首</div>
             </div>
           </button>
         </div>

@@ -247,6 +247,9 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .manage(audio_player)
         .setup(move |app| {
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                event_player.set_cache_dir(cache_dir);
+            }
             let app_handle = app.handle().clone();
             let mut events = event_player.subscribe();
             tauri::async_runtime::spawn(async move {
@@ -279,6 +282,7 @@ pub fn run() {
             commands::player::player_set_playback_rate,
             commands::player::player_apply_effects,
             commands::player::player_snapshot,
+            commands::player::player_get_cached_audio,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 墨声 Mosheng");

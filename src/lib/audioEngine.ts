@@ -343,6 +343,7 @@ class BrowserAudioEngine {
     url: string,
     crossOrigin: "anonymous" | null = null,
     _autoPlay = false,
+    _cacheKey?: string,
   ): Promise<void> {
     if (!this.context) this.createGraph();
     if (!this.context) throw new Error("Web Audio 不可用");
@@ -516,6 +517,14 @@ class BrowserAudioEngine {
     await this.load(url, null);
   }
 
+  async getCachedPath(_cacheKey: string): Promise<string | null> {
+    return null;
+  }
+
+  async loadLocalPath(path: string, autoPlay = false): Promise<void> {
+    await this.load(path, null, autoPlay);
+  }
+
   async getSnapshot(): Promise<PlayerEngineSnapshot | null> {
     if (!this.media) return null;
     const duration = Number.isFinite(this.media.duration) ? this.media.duration : 0;
@@ -601,6 +610,7 @@ class TauriAudioEngine {
     url: string,
     _crossOrigin: "anonymous" | null = null,
     autoPlay = false,
+    cacheKey?: string,
   ): Promise<void> {
     const absoluteUrl = new URL(url, window.location.href).href;
     this.status = "loading";
@@ -615,7 +625,7 @@ class TauriAudioEngine {
         // 开发模式下 Vite 资源未打入二进制包：HTTP 资源直接走原生流式加载，无需整首读入内存
         if (/^https?:\/\//i.test(absoluteUrl)) {
           await invoke("player_load", {
-            source: { kind: "url", url: absoluteUrl, headers: {} },
+            source: { kind: "url", url: absoluteUrl, headers: {}, cache_key: null },
             autoPlay,
           });
           return;
@@ -633,7 +643,32 @@ class TauriAudioEngine {
       return;
     }
     await invoke("player_load", {
-      source: { kind: "url", url: absoluteUrl, headers: {} },
+      source: {
+        kind: "url",
+        url: absoluteUrl,
+        headers: {},
+        cache_key: cacheKey ?? null,
+      },
+      autoPlay,
+    });
+  }
+
+  async getCachedPath(cacheKey: string): Promise<string | null> {
+    if (!cacheKey) return null;
+    try {
+      const path = await invoke<string | null>("player_get_cached_audio", { cacheKey });
+      return path || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async loadLocalPath(path: string, autoPlay = false): Promise<void> {
+    this.status = "loading";
+    this.emit({ type: "source", url: path });
+    this.emit({ type: "status", status: "loading" });
+    await invoke("player_load", {
+      source: { kind: "path", path },
       autoPlay,
     });
   }

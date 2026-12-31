@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { recordDownload } from "./downloadHistory";
 import { isPageResource, isTauriRuntime, request } from "./http";
 import { loadPreferredQuality } from "./playbackPrefs";
 import {
@@ -14,6 +15,9 @@ import type { SourceConfig } from "../types";
 export type DownloadableTrack = ResolvableTrack & {
   title: string;
   artist: string;
+  album?: string;
+  imageUrl?: string;
+  duration?: string;
 };
 
 function sanitizeName(value: string): string {
@@ -67,8 +71,9 @@ export async function downloadTrack(
   track: DownloadableTrack,
   sources: SourceConfig[],
 ): Promise<string> {
+  const quality = loadPreferredQuality();
   const kernel = createKernel(sources);
-  const resolved = await kernel.resolve(track, { quality: loadPreferredQuality() });
+  const resolved = await kernel.resolve(track, { quality });
   const absoluteUrl = new URL(resolved.url, window.location.href).href;
   const baseName = sanitizeName(
     track.artist ? `${track.artist} - ${track.title}` : track.title,
@@ -80,6 +85,19 @@ export async function downloadTrack(
     const savedPath = await invoke<string>("download_track_to_music", {
       url: absoluteUrl,
       filename: baseName,
+    });
+    const fileName = savedPath.split(/[/\\]/).pop() || `${baseName}.mp3`;
+    recordDownload({
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album || "",
+      imageUrl: track.imageUrl,
+      duration: track.duration,
+      quality,
+      fileName,
+      filePath: savedPath,
+      downloadedAt: Date.now(),
     });
     return `已保存到 ${savedPath}`;
   }
@@ -93,13 +111,25 @@ export async function downloadTrack(
   if (!response.ok) throw new Error(`下载失败（HTTP ${response.status}）`);
   const blob = await response.blob();
   const ext = inferExt(absoluteUrl, response.headers.get("content-type"));
+  const fileName = `${baseName}.${ext}`;
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = objectUrl;
-  anchor.download = `${baseName}.${ext}`;
+  anchor.download = fileName;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
-  return `已开始下载：${baseName}.${ext}`;
+  recordDownload({
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album || "",
+    imageUrl: track.imageUrl,
+    duration: track.duration,
+    quality,
+    fileName,
+    downloadedAt: Date.now(),
+  });
+  return `已开始下载：${fileName}`;
 }

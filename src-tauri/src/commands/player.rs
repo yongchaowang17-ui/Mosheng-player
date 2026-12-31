@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{Manager, State};
 
-use crate::player::{AudioPlayer, AudioSource, EffectSettings, PlayerSnapshot};
+use crate::player::{cache, AudioPlayer, AudioSource, EffectSettings, PlayerSnapshot};
 
 fn map_error(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -108,4 +108,11 @@ pub fn player_apply_effects(
 #[tauri::command]
 pub fn player_snapshot(player: State<'_, Arc<dyn AudioPlayer>>) -> Result<PlayerSnapshot, String> {
     player.snapshot().map_err(map_error)
+}
+
+#[tauri::command]
+pub fn player_get_cached_audio(app: tauri::AppHandle, cache_key: String) -> Option<String> {
+    let cache_dir = app.path().app_cache_dir().ok()?;
+    cache::find_cached_audio(&cache_dir, &cache_key)
+        .map(|path| path.to_string_lossy().into_owned())
 }

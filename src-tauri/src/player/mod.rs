@@ -1,3 +1,4 @@
+pub mod cache;
 mod decode;
 mod direct;
 mod hls;
@@ -5,6 +6,7 @@ mod output;
 mod state;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,8 @@ pub enum AudioSource {
         url: String,
         #[serde(default)]
         headers: HashMap<String, String>,
+        #[serde(default)]
+        cache_key: Option<String>,
     },
     Hls {
         url: String,
@@ -165,6 +169,7 @@ impl PlayerError {
 }
 
 pub trait AudioPlayer: Send + Sync {
+    fn set_cache_dir(&self, dir: PathBuf);
     fn load(&self, source: AudioSource, auto_play: bool) -> Result<(), PlayerError>;
     fn play(&self) -> Result<(), PlayerError>;
     fn pause(&self) -> Result<(), PlayerError>;

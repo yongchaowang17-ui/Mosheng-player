@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +23,7 @@ struct Inner {
     playback_rate: f32,
     desired_playing: bool,
     loading_complete: bool,
+    pending_seek_ms: Option<u64>,
 }
 
 impl Inner {
@@ -36,6 +38,7 @@ impl Inner {
             playback_rate: 1.0,
             desired_playing: false,
             loading_complete: false,
+            pending_seek_ms: None,
         }
     }
 }
@@ -45,6 +48,7 @@ struct Shared {
     output: PcmOutput,
     events: broadcast::Sender<PlayerEvent>,
     client: Client,
+    cache_dir: Mutex<Option<PathBuf>>,
     generation: AtomicU64,
     position_started: std::sync::atomic::AtomicBool,
     abort: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -72,6 +76,7 @@ impl NativeAudioPlayer {
                 output: PcmOutput::new()?,
                 events,
                 client,
+                cache_dir: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 position_started: std::sync::atomic::AtomicBool::new(false),
                 abort: Mutex::new(None),
@@ -108,6 +113,12 @@ impl NativeAudioPlayer {
 }
 
 impl AudioPlayer for NativeAudioPlayer {
+    fn set_cache_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.shared.cache_dir.lock() {
+            *guard = Some(dir);
+        }
+    }
+
     fn load(&self, source: AudioSource, auto_play: bool) -> Result<(), PlayerError> {
         match &source {
             AudioSource::Url { url, .. } | AudioSource::Hls { url, .. } => {
@@ -147,6 +158,7 @@ impl AudioPlayer for NativeAudioPlayer {
             inner.buffered_ms = 0;
             inner.desired_playing = auto_play;
             inner.loading_complete = false;
+            inner.pending_seek_ms = None;
         }
         self.set_status(PlayerStatus::Loading, None);
 
@@ -216,20 +228,48 @@ impl AudioPlayer for NativeAudioPlayer {
     }
 
     fn seek(&self, position_ms: u64) -> Result<(), PlayerError> {
-        let duration = self.shared.output.duration_ms();
-        let position_ms = if duration > 0 {
-            position_ms.min(duration.saturating_sub(1))
+        let buffered = self.shared.output.duration_ms();
+        let (loading_complete, total_duration) = self
+            .shared
+            .inner
+            .lock()
+            .map(|inner| (inner.loading_complete, inner.duration_ms.unwrap_or(buffered)))
+            .unwrap_or((true, buffered));
+
+        let clamped_total = if total_duration > 0 {
+            position_ms.min(total_duration.saturating_sub(1))
         } else {
             position_ms
         };
-        self.shared.output.seek_ms(position_ms);
+
+        if !loading_complete && (buffered == 0 || clamped_total > buffered) {
+            // 流式解码尚未推进到目标位置（如断点续播或拖动到未缓冲处），记录待定位目标
+            if let Ok(mut inner) = self.shared.inner.lock() {
+                inner.pending_seek_ms = Some(clamped_total);
+                inner.current_ms = clamped_total;
+            }
+            self.emit(PlayerEvent::Position {
+                current_ms: clamped_total,
+                duration_ms: (total_duration > 0).then_some(total_duration),
+                buffered_ms: buffered,
+            });
+            return Ok(());
+        }
+
+        let seek_target = if buffered > 0 {
+            clamped_total.min(buffered.saturating_sub(1))
+        } else {
+            clamped_total
+        };
+        self.shared.output.seek_ms(seek_target);
         if let Ok(mut inner) = self.shared.inner.lock() {
-            inner.current_ms = position_ms;
+            inner.pending_seek_ms = None;
+            inner.current_ms = seek_target;
         }
         self.emit(PlayerEvent::Position {
-            current_ms: position_ms,
-            duration_ms: (duration > 0).then_some(duration),
-            buffered_ms: duration,
+            current_ms: seek_target,
+            duration_ms: (total_duration > 0).then_some(total_duration),
+            buffered_ms: buffered,
         });
         Ok(())
     }
@@ -309,32 +349,64 @@ async fn run_load(
         AudioSource::Bytes { data } => {
             stream_decode_bytes(Arc::clone(&shared), generation, data, None).await?;
         }
-        AudioSource::Url { url, headers } => {
+        AudioSource::Url {
+            url,
+            headers,
+            cache_key,
+        } => {
             if is_hls_url(&url) {
                 load_hls_audio(Arc::clone(&shared), generation, &url, &headers).await?;
             } else {
-                match open_audio_stream_with_retry(&shared.client, &url, &headers).await? {
-                    OpenedAudioStream::File { file, ext } => {
-                        if generation != shared.generation.load(Ordering::Acquire) {
-                            return Err(PlayerError::Stopped);
-                        }
-                        stream_decode_source(Arc::clone(&shared), generation, Box::new(file), ext)
+                let cache_root = shared.cache_dir.lock().ok().and_then(|g| g.clone());
+                let cached_path = match (&cache_root, &cache_key) {
+                    (Some(root), Some(key)) => super::cache::find_cached_audio(root, key),
+                    _ => None,
+                };
+                if let Some(path) = cached_path {
+                    let ext = infer_extension(&path.to_string_lossy(), None);
+                    let file = tokio::task::spawn_blocking(move || std::fs::File::open(&path))
+                        .await
+                        .map_err(|error| PlayerError::Request(error.to_string()))?
+                        .map_err(|error| PlayerError::Request(error.to_string()))?;
+                    stream_decode_source(Arc::clone(&shared), generation, Box::new(file), ext)
+                        .await?;
+                } else {
+                    let cache_target = cache_root.zip(cache_key);
+                    match open_audio_stream_with_retry(&shared.client, &url, &headers, cache_target)
+                        .await?
+                    {
+                        OpenedAudioStream::File { file, ext } => {
+                            if generation != shared.generation.load(Ordering::Acquire) {
+                                return Err(PlayerError::Stopped);
+                            }
+                            stream_decode_source(
+                                Arc::clone(&shared),
+                                generation,
+                                Box::new(file),
+                                ext,
+                            )
                             .await?;
-                    }
-                    OpenedAudioStream::Progressive { source, ext, pump } => {
-                        if generation != shared.generation.load(Ordering::Acquire) {
-                            pump.abort();
-                            return Err(PlayerError::Stopped);
                         }
-                        let decode_result = stream_decode_source(
-                            Arc::clone(&shared),
-                            generation,
-                            Box::new(source),
-                            ext,
-                        )
-                        .await;
-                        pump.abort();
-                        decode_result?;
+                        OpenedAudioStream::Progressive { source, ext, pump } => {
+                            if generation != shared.generation.load(Ordering::Acquire) {
+                                pump.abort();
+                                return Err(PlayerError::Stopped);
+                            }
+                            let decode_result = stream_decode_source(
+                                Arc::clone(&shared),
+                                generation,
+                                Box::new(source),
+                                ext,
+                            )
+                            .await;
+                            // 若解码已完成，让 pump 有机会完成缓存落盘；仅在出错或切歌时中止 pump
+                            if decode_result.is_err()
+                                || generation != shared.generation.load(Ordering::Acquire)
+                            {
+                                pump.abort();
+                            }
+                            decode_result?;
+                        }
                     }
                 }
             }
@@ -347,7 +419,7 @@ async fn run_load(
     if generation != shared.generation.load(Ordering::Acquire) {
         return Err(PlayerError::Stopped);
     }
-    let desired = {
+    let (desired, pending_seek) = {
         let mut inner = shared
             .inner
             .lock()
@@ -356,8 +428,20 @@ async fn run_load(
             return Err(PlayerError::Stopped);
         }
         inner.loading_complete = true;
-        inner.desired_playing
+        (inner.desired_playing, inner.pending_seek_ms.take())
     };
+    if let Some(target_ms) = pending_seek {
+        let duration = shared.output.duration_ms();
+        let clamped = if duration > 0 {
+            target_ms.min(duration.saturating_sub(1))
+        } else {
+            target_ms
+        };
+        shared.output.seek_ms(clamped);
+        if let Ok(mut inner) = shared.inner.lock() {
+            inner.current_ms = clamped;
+        }
+    }
     if desired {
         shared.output.ensure_started()?;
         shared.output.play();
@@ -418,7 +502,7 @@ fn handle_decoded_chunk(
             .output
             .append(&chunk.samples, chunk.channels, chunk.sample_rate);
         let buffered_ms = shared.output.duration_ms();
-        let current_ms = shared.output.position_ms();
+        let mut applied_seek: Option<u64> = None;
         let resume_from_buffering = if let Ok(mut inner) = shared.inner.lock() {
             if generation != shared.generation.load(Ordering::Acquire) {
                 return Err(PlayerError::Stopped);
@@ -427,12 +511,23 @@ fn handle_decoded_chunk(
             if inner.duration_ms.unwrap_or(0) < buffered_ms {
                 inner.duration_ms = Some(buffered_ms);
             }
+            if let Some(target) = inner.pending_seek_ms {
+                if buffered_ms > target {
+                    inner.pending_seek_ms = None;
+                    inner.current_ms = target;
+                    applied_seek = Some(target);
+                }
+            }
+            let current_ms = applied_seek.unwrap_or_else(|| shared.output.position_ms());
             inner.status == PlayerStatus::Buffering
                 && inner.desired_playing
                 && buffered_ms >= current_ms.saturating_add(300)
         } else {
             false
         };
+        if let Some(target) = applied_seek {
+            shared.output.seek_ms(target);
+        }
         if resume_from_buffering {
             shared.output.ensure_started()?;
             shared.output.play();

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -201,6 +202,15 @@ impl StreamPipe {
         }
     }
 
+    fn snapshot_completed_bytes(&self) -> Option<Vec<u8>> {
+        let inner = self.state.lock().ok()?;
+        if inner.eof && !inner.cancelled && inner.error.is_none() && !inner.data.is_empty() {
+            Some(inner.data.clone())
+        } else {
+            None
+        }
+    }
+
     fn fail(&self, message: String) {
         if let Ok(mut inner) = self.state.lock() {
             inner.error = Some(message);
@@ -376,6 +386,7 @@ pub async fn open_audio_stream_with_retry(
     client: &Client,
     url: &str,
     headers: &HashMap<String, String>,
+    cache_target: Option<(PathBuf, String)>,
 ) -> Result<OpenedAudioStream, PlayerError> {
     let parsed = Url::parse(url).map_err(|error| PlayerError::InvalidSource(error.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https" | "file") {
@@ -472,6 +483,21 @@ pub async fn open_audio_stream_with_retry(
                         pump_pipe.fail("音频响应内容为空".into());
                     } else {
                         pump_pipe.finish();
+                        // 流式下载完整结束后异步原子落盘到缓存目录，下次再播零网络请求秒开
+                        if let Some((cache_root, cache_key)) = cache_target {
+                            if let Some(bytes) = pump_pipe.snapshot_completed_bytes() {
+                                let ext_owned = ext.map(str::to_owned);
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let _ = super::cache::save_cached_audio(
+                                        &cache_root,
+                                        &cache_key,
+                                        ext_owned.as_deref(),
+                                        &bytes,
+                                    );
+                                })
+                                .await;
+                            }
+                        }
                     }
                     return;
                 }

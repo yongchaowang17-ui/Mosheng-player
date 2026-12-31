@@ -1,18 +1,47 @@
 import { useEffect, useRef, useState } from "react";
-import { TRACKS } from "../../../data/tracks";
+import { addTrack, TRACKS } from "../../../data/tracks";
+import {
+  clearDownloadHistory,
+  removeDownloadRecords,
+  useDownloadHistory,
+  type DownloadRecord,
+} from "../../../lib/downloadHistory";
 import { downloadTrack } from "../../../lib/downloader";
 import { usePlayer } from "../../../state/player";
 import { DownloadIcon, HeartIcon, PauseIcon, PlayIcon } from "../../../components/Icons";
 import { Panel } from "../../../components/common/Panel";
 import type { Track } from "../../../types";
 
-export type CollectionTab = "history" | "favorites" | "lists";
+export type CollectionTab = "history" | "favorites" | "lists" | "downloads";
 
 const TABS: Array<{ id: CollectionTab; label: string }> = [
   { id: "favorites", label: "我喜欢" },
   { id: "lists", label: "我的歌单" },
   { id: "history", label: "播放记录" },
+  { id: "downloads", label: "下载记录" },
 ];
+
+function formatDownloadedAt(timestamp: number): string {
+  const date = new Date(timestamp);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function recordToFallbackTrack(record: DownloadRecord): Track {
+  return {
+    id: record.id,
+    title: record.title,
+    artist: record.artist,
+    album: record.album || "已下载",
+    imageUrl: record.imageUrl,
+    duration: record.duration || "0:00",
+    current: "0:00",
+    source: record.filePath ? "本地已下载" : "下载记录",
+    rawHsl: { h: 160, s: 40, l: 38 },
+    cover: "linear-gradient(135deg, #064e3b 0%, #115e59 50%, #0f172a 100%)",
+    lyrics: [record.title, record.artist],
+  };
+}
 
 type Props = {
   activeTab?: CollectionTab;
@@ -38,6 +67,8 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
   const [batchDownloading, setBatchDownloading] = useState<{ current: number; total: number } | null>(null);
   const [playlistModalTracks, setPlaylistModalTracks] = useState<Track[] | null>(null);
   const [modalListName, setModalListName] = useState("");
+  const downloadRecords = useDownloadHistory();
+  const downloadRecordById = new Map(downloadRecords.map((item) => [item.id, item]));
 
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -59,10 +90,20 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
       ? state.playHistory
       : collection === "favorites"
         ? state.favorites
-        : state.customLists.find((list) => list.id === activeListId)?.trackIds ?? [];
+        : collection === "downloads"
+          ? downloadRecords.map((item) => item.id)
+          : state.customLists.find((list) => list.id === activeListId)?.trackIds ?? [];
   const tracks = ids
-    .map((id) => TRACKS.find((track) => track.id === id))
-    .filter((track): track is (typeof TRACKS)[number] => Boolean(track));
+    .map((id) => {
+      const existing = TRACKS.find((track) => track.id === id);
+      if (existing) return existing;
+      if (collection === "downloads") {
+        const record = downloadRecordById.get(id);
+        return record ? recordToFallbackTrack(record) : undefined;
+      }
+      return undefined;
+    })
+    .filter((track): track is Track => Boolean(track));
   const currentTrack = TRACKS[state.currentIndex];
 
   useEffect(() => {
@@ -138,8 +179,10 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
   }
 
   function playTrack(track: Track) {
-    const index = TRACKS.findIndex((item) => item.id === track.id);
-    if (index < 0) return;
+    let index = TRACKS.findIndex((item) => item.id === track.id);
+    if (index < 0) {
+      index = addTrack(track);
+    }
     dispatch({ type: "selectTrack", index, autoPlay: true });
     dispatch({ type: "setView", view: "flow" });
   }
@@ -152,6 +195,9 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
     } else if (collection === "history") {
       dispatch({ type: "removeHistoryTracks", trackIds: targetIds });
       dispatch({ type: "showToast", message: `已删除 ${targetIds.length} 条播放记录` });
+    } else if (collection === "downloads") {
+      removeDownloadRecords(targetIds);
+      dispatch({ type: "showToast", message: `已移除 ${targetIds.length} 条下载记录` });
     } else if (collection === "lists" && activeListId) {
       dispatch({ type: "removeTracksFromList", listId: activeListId, trackIds: targetIds });
       dispatch({ type: "showToast", message: `已从当前歌单移除 ${targetIds.length} 首歌曲` });
@@ -239,6 +285,18 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
           </button>
         ))}
         <div className="ml-auto flex items-center gap-2">
+          {collection === "downloads" && downloadRecords.length && !selectionMode ? (
+            <button
+              type="button"
+              onClick={() => {
+                clearDownloadHistory();
+                dispatch({ type: "showToast", message: "已清空下载记录（本地文件保留）" });
+              }}
+              className="rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-1 text-[11px] text-white/65 transition hover:bg-rose-500/15 hover:text-rose-200"
+            >
+              清空记录
+            </button>
+          ) : null}
           {tracks.length && !selectionMode ? (
             <button
               type="button"
@@ -489,12 +547,21 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
                 </span>
 
                 <span className="min-w-0 flex-1">
-                  <span className={`block truncate text-sm ${isCurrent ? "font-medium accent-text" : "text-white/90"}`}>
-                    {track.title}
+                  <span className={`flex items-center gap-1.5 text-sm ${isCurrent ? "font-medium accent-text" : "text-white/90"}`}>
+                    <span className="truncate">{track.title}</span>
+                    {collection === "downloads" && downloadRecordById.get(track.id)?.quality ? (
+                      <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-emerald-300">
+                        {downloadRecordById.get(track.id)?.quality}
+                      </span>
+                    ) : null}
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-white/45">
                     {track.artist}
-                    {track.album ? ` · ${track.album}` : ""}
+                    {collection === "downloads" && downloadRecordById.get(track.id)
+                      ? ` · ${formatDownloadedAt(downloadRecordById.get(track.id)!.downloadedAt)} · ${downloadRecordById.get(track.id)!.fileName}`
+                      : track.album
+                        ? ` · ${track.album}`
+                        : ""}
                   </span>
                 </span>
 
@@ -556,7 +623,9 @@ export function LibraryCollections({ activeTab, onTabChange }: Props = {}) {
               ? "播放过的歌曲会出现在这里"
               : collection === "favorites"
                 ? "点击爱心收藏歌曲，长按可多选管理"
-                : "创建列表后把歌曲加入其中"}
+                : collection === "downloads"
+                  ? "下载过的歌曲会记录在这里，已下载与已缓存的曲目支持离线秒播"
+                  : "创建列表后把歌曲加入其中"}
           </div>
         )}
       </div>
