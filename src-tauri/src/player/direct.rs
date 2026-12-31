@@ -14,7 +14,7 @@ use super::decode::{decode_bytes_with_hint, DecodedAudio};
 use super::PlayerError;
 
 const MAX_AUDIO_BYTES: usize = 256 * 1024 * 1024;
-const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn is_hls_url(url: &str) -> bool {
     Url::parse(url)
@@ -401,7 +401,7 @@ pub async fn open_audio_stream_with_retry(
     let mut opened_response = None;
     for attempt in 0..3 {
         let result = tokio::time::timeout(
-            Duration::from_secs(8),
+            Duration::from_secs(10),
             client
                 .get(parsed.clone())
                 .headers(request_headers.clone())

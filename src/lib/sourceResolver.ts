@@ -427,7 +427,7 @@ export class SourceKernel {
         }
       };
 
-      hedgeTimer = window.setTimeout(startBackups, 1200);
+      hedgeTimer = window.setTimeout(startBackups, 1500);
       startProvider(primary, true);
     });
   }
@@ -440,7 +440,8 @@ export class SourceKernel {
     key: string,
   ): Promise<ResolvedAudioSource> {
     const errors: unknown[] = [];
-    const timeoutMs = options.timeoutMs ?? this.options.timeoutMs ?? 8000;
+    const timeoutMs = options.timeoutMs ?? this.options.timeoutMs ?? 12_000;
+    const platformKey = track.sourceId ?? "default";
     const ordered = this.orderedProviders(track);
     const nonRemoteProviders = ordered.filter((provider) => provider.kind !== "remote");
     const remoteProviders = ordered.filter((provider) => provider.kind === "remote");
@@ -472,6 +473,10 @@ export class SourceKernel {
         this.setCached(key, raced);
         this.emit({ type: "resolved", trackId: track.id, source: raced });
         return raced;
+      }
+      // 全部远程源均失败通常是弱网/断网瞬时抖动，清除本平台临时降权惩罚，确保后续自动重试平等竞速
+      for (const provider of remoteProviders) {
+        this.failedRemoteUntil.delete(`${platformKey}:${provider.id}`);
       }
     }
 

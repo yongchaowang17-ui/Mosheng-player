@@ -641,7 +641,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         );
       return new SourceKernel(
         [new LocalSourceProvider(), new CacheSourceProvider(), ...remoteProviders],
-        { timeoutMs: 8_000 },
+        { timeoutMs: 12_000 },
       );
     },
     [state.sources],
@@ -649,6 +649,75 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const sourceResolverRef = useRef(sourceResolver);
   sourceResolverRef.current = sourceResolver;
+
+  const autoRetryTrackIdRef = useRef<string | null>(null);
+  const autoRetryCountRef = useRef(0);
+  const consecutiveAutoSkipsRef = useRef(0);
+  const pendingOnlineResumeRef = useRef(false);
+  const autoRecoveryTimerRef = useRef<number | null>(null);
+  const endedHandledKeyRef = useRef<string | null>(null);
+  const currentTrackIdRef = useRef(currentTrack.id);
+  currentTrackIdRef.current = currentTrack.id;
+
+  const clearAutoRecoveryTimer = () => {
+    if (autoRecoveryTimerRef.current !== null) {
+      window.clearTimeout(autoRecoveryTimerRef.current);
+      autoRecoveryTimerRef.current = null;
+    }
+  };
+
+  const triggerEndedOnce = () => {
+    const key = currentTrackKeyRef.current;
+    if (endedHandledKeyRef.current === key) return;
+    endedHandledKeyRef.current = key;
+    dispatch({ type: "nextTrack", autoPlay: true, fromEnded: true });
+  };
+
+  const scheduleWeakNetworkRecovery = (errorMessage: string) => {
+    clearAutoRecoveryTimer();
+    const trackId = currentTrackIdRef.current;
+    if (autoRetryTrackIdRef.current !== trackId) {
+      autoRetryTrackIdRef.current = trackId;
+      autoRetryCountRef.current = 0;
+    }
+
+    // 弱网/熄屏网络抖动时：先自动换源退避重试 2 次（1.5s / 3.5s），再自动跳播下一首（最多连续跳过 3 首），
+    // 若仍处于断网状态，标记待网络恢复后自动续播。
+    if (autoRetryCountRef.current < 2) {
+      autoRetryCountRef.current += 1;
+      const attempt = autoRetryCountRef.current;
+      const delayMs = attempt === 1 ? 1500 : 3500;
+      sourceResolverRef.current.invalidate(trackId);
+      dispatch({
+        type: "showToast",
+        message: `网络波动，${(delayMs / 1000).toFixed(1)} 秒后自动换源重试（${attempt}/2）`,
+      });
+      autoRecoveryTimerRef.current = window.setTimeout(() => {
+        autoRecoveryTimerRef.current = null;
+        if (currentTrackIdRef.current !== trackId) return;
+        dispatch({ type: "retryTrack", refreshSource: true });
+      }, delayMs);
+      return;
+    }
+
+    if (TRACKS.length > 1 && consecutiveAutoSkipsRef.current < 3) {
+      consecutiveAutoSkipsRef.current += 1;
+      autoRetryCountRef.current = 0;
+      dispatch({
+        type: "showToast",
+        message: `${errorMessage}，自动切换下一首`,
+      });
+      autoRecoveryTimerRef.current = window.setTimeout(() => {
+        autoRecoveryTimerRef.current = null;
+        dispatch({ type: "nextTrack", autoPlay: true });
+      }, 800);
+      return;
+    }
+
+    pendingOnlineResumeRef.current = true;
+    dispatch({ type: "setPlaybackStatus", status: "error", error: errorMessage });
+    dispatch({ type: "showToast", message: `${errorMessage}，网络恢复后将自动续播` });
+  };
 
   // 应用启动或导入/启用音源脚本后，立即后台静默预热初始化，避免首次点播才初始化导致概率失败
   useEffect(() => {
@@ -674,6 +743,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (event.type === "status") {
         // 切歌或重新解析期间忽略上一首曲目滞后到达的 paused 状态，避免覆盖 loading/sourceRefreshing
         if (!isCurrentLoaded && event.status === "paused") return;
+        if (event.status === "playing") {
+          clearAutoRecoveryTimer();
+          autoRetryCountRef.current = 0;
+          consecutiveAutoSkipsRef.current = 0;
+          pendingOnlineResumeRef.current = false;
+        }
+        if (event.status === "error" && shouldPlayRef.current) {
+          scheduleWeakNetworkRecovery(event.error || "音频流中断");
+          return;
+        }
         dispatch({ type: "setPlaybackStatus", status: event.status, error: event.error ?? null });
         if (event.status === "error" && event.error) {
           dispatch({ type: "showToast", message: event.error });
@@ -685,9 +764,26 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "setSourceUrl", url: event.url });
       } else if (event.type === "ended") {
         if (!isCurrentLoaded) return;
-        dispatch({ type: "nextTrack", autoPlay: true, fromEnded: true });
+        triggerEndedOnce();
       }
     });
+  }, []);
+
+  // 网络恢复（如走出电梯/切换 Wi-Fi 4G/5G 后）自动续播因断网失败的曲目
+  useEffect(() => {
+    const handleOnline = () => {
+      if (!pendingOnlineResumeRef.current) return;
+      pendingOnlineResumeRef.current = false;
+      autoRetryCountRef.current = 0;
+      consecutiveAutoSkipsRef.current = 0;
+      sourceResolverRef.current.invalidate(currentTrackIdRef.current);
+      dispatch({ type: "retryTrack", refreshSource: true });
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      clearAutoRecoveryTimer();
+    };
   }, []);
 
   useEffect(() => {
@@ -703,7 +799,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
+    clearAutoRecoveryTimer();
     loadedTrackKeyRef.current = null;
+    if (autoRetryTrackIdRef.current !== currentTrack.id) {
+      autoRetryTrackIdRef.current = currentTrack.id;
+      autoRetryCountRef.current = 0;
+    }
     dispatch({
       type: "setPlaybackStatus",
       status: forceRefreshRef.current ? "sourceRefreshing" : "loading",
@@ -745,8 +846,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               : typeof error === "string" && error.trim()
                 ? error
                 : "音源解析失败";
-          dispatch({ type: "setPlaybackStatus", status: "error", error: message });
-          dispatch({ type: "showToast", message });
+          if (shouldPlayRef.current) {
+            scheduleWeakNetworkRecovery(message);
+          } else {
+            dispatch({ type: "setPlaybackStatus", status: "error", error: message });
+            dispatch({ type: "showToast", message });
+          }
         }
       });
     return () => {
@@ -859,6 +964,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     currentTrack.imageUrl,
     currentTrack.duration,
     state.isPlaying,
+    state.playbackStatus,
     state.audioDuration,
     state.sound.pitch,
   ]);
@@ -880,6 +986,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const seconds = Math.max(0, seekMs / 1000);
         audioEngine.seek(seconds);
         dispatch({ type: "setElapsed", elapsed: seconds });
+      } else if (action === "checkEnded") {
+        // 熄屏守护唤醒：核对原生播放器真实快照，若曲目已结束但 ended 事件被系统节流，立即切下一首
+        void audioEngine.getSnapshot().then((snap) => {
+          if (!snap) return;
+          const isCurrentLoaded = loadedTrackKeyRef.current === currentTrackKeyRef.current;
+          if (!isCurrentLoaded) return;
+          const dur = snap.durationMs ?? 0;
+          if (
+            snap.status === "ended" ||
+            (shouldPlayRef.current && dur > 0 && snap.currentMs + 150 >= dur)
+          ) {
+            triggerEndedOnce();
+          }
+        });
       }
     };
     return () => {

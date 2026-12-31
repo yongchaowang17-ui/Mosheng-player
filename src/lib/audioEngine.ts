@@ -44,6 +44,13 @@ type NativePlayerEvent =
   | { type: "ended" }
   | { type: "error"; message: string; retryable: boolean };
 
+export type PlayerEngineSnapshot = {
+  status: PlaybackStatus;
+  currentMs: number;
+  durationMs?: number | null;
+  bufferedMs: number;
+};
+
 type EventListener = (event: AudioEngineEvent) => void;
 
 const DEFAULT_SETTINGS: AudioSettings = {
@@ -508,6 +515,18 @@ class BrowserAudioEngine {
     const url = URL.createObjectURL(file);
     await this.load(url, null);
   }
+
+  async getSnapshot(): Promise<PlayerEngineSnapshot | null> {
+    if (!this.media) return null;
+    const duration = Number.isFinite(this.media.duration) ? this.media.duration : 0;
+    const current = Number.isFinite(this.media.currentTime) ? this.media.currentTime : 0;
+    return {
+      status: this.media.ended ? "ended" : this.status,
+      currentMs: Math.round(current * 1000),
+      durationMs: duration > 0 ? Math.round(duration * 1000) : null,
+      bufferedMs: Math.round(duration * 1000),
+    };
+  }
 }
 
 class TauriAudioEngine {
@@ -685,6 +704,14 @@ class TauriAudioEngine {
     this.status = "loading";
     this.emit({ type: "status", status: "loading" });
     await invoke("player_load_bytes", bytes);
+  }
+
+  async getSnapshot(): Promise<PlayerEngineSnapshot | null> {
+    try {
+      return await invoke<PlayerEngineSnapshot>("player_snapshot");
+    } catch {
+      return null;
+    }
   }
 }
 

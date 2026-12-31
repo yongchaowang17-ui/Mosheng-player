@@ -16,10 +16,12 @@ import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.webkit.WebView
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
@@ -48,6 +50,9 @@ class MediaPlaybackService : Service() {
     const val EXTRA_DURATION_MS = "duration_ms"
     const val EXTRA_RATE = "rate"
 
+    private const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
+    private const val PAUSE_RELEASE_DELAY_MS = 15 * 1000L
+
     @Volatile
     var isSessionActive: Boolean = false
       private set
@@ -72,7 +77,7 @@ class MediaPlaybackService : Service() {
       }
       mainHandler.post {
         try {
-          // 确保退后台时被系统或 WryActivity 暂停的 WebView 立刻恢复执行 JS 控制回调
+          // 确保熄屏或退后台时被系统暂停/节流的 WebView 立刻恢复执行 JS 控制回调
           view.onResume()
           view.resumeTimers()
           view.evaluateJavascript(js, null)
@@ -136,6 +141,8 @@ class MediaPlaybackService : Service() {
   private lateinit var notificationManager: NotificationManager
   private val artworkExecutor = Executors.newSingleThreadExecutor()
   private var receiverRegistered = false
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var wifiLock: WifiManager.WifiLock? = null
 
   private var currentTitle = "墨声 Mosheng"
   private var currentArtist = ""
@@ -147,6 +154,18 @@ class MediaPlaybackService : Service() {
   private var durationMs = 0L
   private var playbackRate = 1.0f
   private var foregroundStarted = false
+
+  private val releaseLocksRunnable = Runnable {
+    releaseLocks()
+  }
+
+  // 熄屏曲目结束守护：防止 WebView 在熄屏被系统深度节流导致 Rust ended 事件延迟，
+  // 准时唤醒 WebView 核对原生播放快照并自动切下一首。
+  private val endOfTrackGuardRunnable = Runnable {
+    if (!isPlaying) return@Runnable
+    acquireLocks()
+    dispatchToWeb("checkEnded")
+  }
 
   // 使用动态 BroadcastReceiver 接收通知栏按钮点击，绕开 Android 12+ 暂停后后台启动 Service 限制
   private val controlReceiver = object : BroadcastReceiver() {
@@ -161,6 +180,7 @@ class MediaPlaybackService : Service() {
     isSessionActive = true
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     ensureChannel()
+    initLocks()
 
     val filter = IntentFilter().apply {
       addAction(ACTION_PLAY)
@@ -194,16 +214,19 @@ class MediaPlaybackService : Service() {
         }
 
         override fun onSkipToNext() {
+          acquireLocks()
           dispatchToWeb("next")
         }
 
         override fun onSkipToPrevious() {
+          acquireLocks()
           dispatchToWeb("prev")
         }
 
         override fun onSeekTo(pos: Long) {
           positionMs = pos.coerceAtLeast(0L)
           syncMediaSessionAndNotification()
+          scheduleEndOfTrackGuard()
           dispatchToWeb("seek", positionMs)
         }
 
@@ -216,9 +239,82 @@ class MediaPlaybackService : Service() {
     }
   }
 
+  private fun initLocks() {
+    try {
+      val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+      wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mosheng::MediaPlayback")?.apply {
+        setReferenceCounted(false)
+      }
+    } catch (_: Throwable) {
+    }
+    try {
+      val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+      } else {
+        @Suppress("DEPRECATION")
+        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+      }
+      wifiLock = wm?.createWifiLock(mode, "Mosheng::MediaWifi")?.apply {
+        setReferenceCounted(false)
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun acquireLocks() {
+    mainHandler.removeCallbacks(releaseLocksRunnable)
+    try {
+      wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+    } catch (_: Throwable) {
+    }
+    try {
+      if (wifiLock?.isHeld == false) {
+        wifiLock?.acquire()
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun scheduleReleaseLocks() {
+    mainHandler.removeCallbacks(releaseLocksRunnable)
+    mainHandler.postDelayed(releaseLocksRunnable, PAUSE_RELEASE_DELAY_MS)
+  }
+
+  private fun releaseLocks() {
+    mainHandler.removeCallbacks(releaseLocksRunnable)
+    try {
+      if (wakeLock?.isHeld == true) {
+        wakeLock?.release()
+      }
+    } catch (_: Throwable) {
+    }
+    try {
+      if (wifiLock?.isHeld == true) {
+        wifiLock?.release()
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun scheduleEndOfTrackGuard() {
+    mainHandler.removeCallbacks(endOfTrackGuardRunnable)
+    if (!isPlaying || durationMs <= 0L) return
+    val remaining = ((durationMs - positionMs).coerceAtLeast(0L) / playbackRate.coerceAtLeast(0.5f)).toLong()
+    // 曲目预计播完后 450ms 触发一次兜底核对（若正常已切歌，applyUpdate 会自动取消旧定时）
+    val delayMs = (remaining + 450L).coerceIn(500L, 20 * 60 * 1000L)
+    mainHandler.postDelayed(endOfTrackGuardRunnable, delayMs)
+  }
+
   private fun optimisticSetPlaying(playing: Boolean) {
     if (isPlaying == playing) return
     isPlaying = playing
+    if (playing) {
+      acquireLocks()
+    } else {
+      scheduleReleaseLocks()
+    }
+    scheduleEndOfTrackGuard()
     syncMediaSessionAndNotification()
   }
 
@@ -237,11 +333,19 @@ class MediaPlaybackService : Service() {
         optimisticSetPlaying(nextPlaying)
         dispatchToWeb(if (nextPlaying) "play" else "pause")
       }
-      ACTION_NEXT -> dispatchToWeb("next")
-      ACTION_PREV -> dispatchToWeb("prev")
+      ACTION_NEXT -> {
+        acquireLocks()
+        dispatchToWeb("next")
+      }
+      ACTION_PREV -> {
+        acquireLocks()
+        dispatchToWeb("prev")
+      }
       ACTION_STOP -> {
         isPlaying = false
         isSessionActive = false
+        mainHandler.removeCallbacks(endOfTrackGuardRunnable)
+        releaseLocks()
         stopForegroundCompat(true)
         stopSelf()
       }
@@ -267,6 +371,13 @@ class MediaPlaybackService : Service() {
     currentTitle = nextTitle
     currentArtist = nextArtist
     currentAlbum = nextAlbum
+
+    if (nextPlaying) {
+      acquireLocks()
+    } else {
+      scheduleReleaseLocks()
+    }
+    scheduleEndOfTrackGuard()
 
     if (nextArtworkUrl != currentArtworkUrl) {
       currentArtworkUrl = nextArtworkUrl
@@ -477,6 +588,8 @@ class MediaPlaybackService : Service() {
   }
 
   override fun onDestroy() {
+    mainHandler.removeCallbacks(endOfTrackGuardRunnable)
+    releaseLocks()
     if (receiverRegistered) {
       try {
         unregisterReceiver(controlReceiver)

@@ -29,15 +29,23 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(AndroidMediaBridge(this), "MoshengAndroidMedia")
   }
 
-  override fun onPause() {
-    super.onPause()
-    // WryActivity.onPause() 会调用 mWebView.onPause() 导致退后台后 JS 线程挂起，
-    // 灵动岛/锁屏/通知栏控制以及切歌回调都会阻塞直到切回应用。
-    // 当媒体会话处于活跃状态时，立即恢复 WebView 保持后台控制即时响应。
+  private fun keepWebViewAliveIfPlaying() {
+    // WryActivity.onPause() / 熄屏 onStop() 会暂停或节流 WebView JS 线程，
+    // 导致灵动岛控制、曲目播完自动切下一首与弱网重试在熄屏下无法执行。
     if (MediaPlaybackService.isSessionActive) {
       attachedWebView?.onResume()
       attachedWebView?.resumeTimers()
     }
+  }
+
+  override fun onPause() {
+    super.onPause()
+    keepWebViewAliveIfPlaying()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    keepWebViewAliveIfPlaying()
   }
 
   private class AndroidMediaBridge(private val activity: MainActivity) {
