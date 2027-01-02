@@ -116,6 +116,8 @@ export type PlayerState = {
 export type PlayerAction =
   | { type: "setView"; view: View }
   | { type: "selectTrack"; index: number; autoPlay?: boolean }
+  | { type: "syncNativeTrack"; index: number }
+  | { type: "syncPlayingFlag"; isPlaying: boolean }
   | { type: "nextTrack"; autoPlay?: boolean; fromEnded?: boolean }
   | { type: "prevTrack"; autoPlay?: boolean }
   | { type: "cyclePlayMode" }

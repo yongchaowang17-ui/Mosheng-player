@@ -265,6 +265,28 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         playHistory: [track.id, ...state.playHistory.filter((id) => id !== track.id)].slice(0, 50),
       };
     }
+    case "syncNativeTrack": {
+      const index = clampIndex(action.index);
+      const track = trackAt(index);
+      return {
+        ...state,
+        currentIndex: index,
+        elapsed: 0,
+        audioDuration: 0,
+        playbackStatus: "playing",
+        playbackError: null,
+        forceRefresh: false,
+        isPlaying: true,
+        isLiked: state.favorites.includes(track.id),
+        playHistory: [track.id, ...state.playHistory.filter((id) => id !== track.id)].slice(0, 50),
+      };
+    }
+    case "syncPlayingFlag":
+      return {
+        ...state,
+        isPlaying: action.isPlaying,
+        playbackStatus: action.isPlaying ? "playing" : "paused",
+      };
     case "nextTrack": {
       if (action.fromEnded && state.playMode === "repeat-one") {
         return {
@@ -641,6 +663,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const shouldPlayRef = useRef(state.isPlaying);
   shouldPlayRef.current = state.isPlaying;
   const loadedTrackKeyRef = useRef<string | null>(null);
+  const nativeAdoptedTrackIdRef = useRef<string | null>(null);
+  const skipNextPlaySyncRef = useRef(false);
   const currentTrackKey = `${currentTrack.id}:${state.reloadNonce}`;
   const currentTrackKeyRef = useRef(currentTrackKey);
   currentTrackKeyRef.current = currentTrackKey;
@@ -685,7 +709,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const consecutiveAutoSkipsRef = useRef(0);
   const pendingOnlineResumeRef = useRef(false);
   const autoRecoveryTimerRef = useRef<number | null>(null);
-  const endedHandledKeyRef = useRef<string | null>(null);
+  const endedHandledRef = useRef<{ key: string; at: number } | null>(null);
   const currentTrackIdRef = useRef(currentTrack.id);
   currentTrackIdRef.current = currentTrack.id;
   const elapsedRef = useRef(state.elapsed);
@@ -704,10 +728,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const triggerEndedOnce = () => {
+  const triggerEndedOnce = (allowRetry = false) => {
     const key = currentTrackKeyRef.current;
-    if (endedHandledKeyRef.current === key) return;
-    endedHandledKeyRef.current = key;
+    const now = Date.now();
+    const prev = endedHandledRef.current;
+    // 防抖 2 秒避免同一首曲目连跳两首；若超过 2 秒仍未切走（例如锁屏时首次 dispatch 被挂起），允许守护再次补切
+    if (prev && prev.key === key && (!allowRetry || now - prev.at < 2000)) {
+      return;
+    }
+    endedHandledRef.current = { key, at: now };
     dispatch({ type: "nextTrack", autoPlay: true, fromEnded: true });
   };
 
@@ -803,9 +832,39 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       } else if (event.type === "ended") {
         if (!isCurrentLoaded) return;
         triggerEndedOnce();
+      } else if (event.type === "trackChanged") {
+        const idx = TRACKS.findIndex((item) => item.id === event.trackId);
+        const targetIndex = idx >= 0 ? idx : event.index;
+        const targetTrack = TRACKS[targetIndex];
+        if (!targetTrack) return;
+        nativeAdoptedTrackIdRef.current = targetTrack.id;
+        skipNextPlaySyncRef.current = true;
+        dispatch({ type: "syncNativeTrack", index: targetIndex });
       }
     });
   }, []);
+
+  // 将当前播放队列实时同步给 Rust 原生层，保证锁屏/后台状态栏切歌和播完自动下一首完全不依赖 WebView
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const quality = loadPreferredQuality();
+    const items = TRACKS.map((track) => {
+      const isOnline = Boolean(track.sourceId && track.musicInfo);
+      const downloadedPath = findDownloadedFilePath(track.id);
+      const directUrl = downloadedPath ?? (track.audioUrl && /^https?:\/\/|^file:\/\//i.test(track.audioUrl) ? track.audioUrl : null);
+      return {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album || "墨声 Mosheng",
+        artworkUrl: track.imageUrl || "",
+        durationMs: Math.round(parseTime(track.duration) * 1000),
+        url: directUrl,
+        cacheKey: isOnline ? `${track.id}:${quality}` : null,
+      };
+    });
+    audioEngine.setQueue(items, state.currentIndex, state.playMode);
+  }, [state.currentIndex, state.playMode, state.playHistory.length, state.favorites.length]);
 
   // 网络恢复（如走出电梯/切换 Wi-Fi 4G/5G 后）自动续播因断网失败的曲目
   useEffect(() => {
@@ -828,6 +887,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     // 只有当前曲目已经完成加载后，才直接切换播放/暂停；
     // 避免切歌加载过程中把上一首旧音频闪播出来。
     if (loadedTrackKeyRef.current !== currentTrackKey) return;
+    if (skipNextPlaySyncRef.current) {
+      skipNextPlaySyncRef.current = false;
+      return;
+    }
     void audioEngine.setPlaying(state.isPlaying);
   }, [currentTrackKey, state.isPlaying]);
 
@@ -835,6 +898,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   forceRefreshRef.current = state.forceRefresh;
 
   useEffect(() => {
+    if (nativeAdoptedTrackIdRef.current === currentTrack.id) {
+      // Rust 原生层已在锁屏/后台无缝切歌开播，前端只需接管同步状态，不重复 load
+      nativeAdoptedTrackIdRef.current = null;
+      loadedTrackKeyRef.current = currentTrackKey;
+      return;
+    }
     const controller = new AbortController();
     let cancelled = false;
     clearAutoRecoveryTimer();
@@ -888,6 +957,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           controller.signal,
         );
         if (cancelled || !source) return;
+        if (isTauriRuntime() && /^https?:\/\//i.test(source.url)) {
+          audioEngine.updateQueueItemUrl(currentTrack.id, source.url, cacheKey);
+        }
         await audioEngine.load(source.url, source.crossOrigin, autoPlay, cacheKey);
         if (cancelled) return;
         loadedTrackKeyRef.current = currentTrackKey;
@@ -989,34 +1061,57 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [state.playbackStatus, currentTrackKey]);
 
-  // 播放稳定后静默预解析下一首的播放 URL，切歌时直接命中内存缓存秒开
+  // 播放稳定后静默预解析邻近 3 首（下 1 首、下 2 首、上 1 首）并回写给 Rust 原生队列，
+  // 让锁屏/后台状态栏手动切歌和自动下一首都由原生层 0ms 直接完成
   useEffect(() => {
     if (state.playbackStatus !== "playing") return;
-    if (state.playMode === "repeat-one" || state.playMode === "shuffle") return;
     if (TRACKS.length <= 1) return;
-    if (state.playMode === "order" && state.currentIndex >= TRACKS.length - 1) return;
 
-    const nextTrack = TRACKS[(state.currentIndex + 1) % TRACKS.length];
-    if (!nextTrack || !nextTrack.sourceId || !nextTrack.musicInfo) return;
+    const candidateOffsets = [1, 2, -1];
+    const targets: Track[] = [];
+    const seen = new Set<string>([currentTrack.id]);
+    for (const offset of candidateOffsets) {
+      const idx = (state.currentIndex + offset + TRACKS.length) % TRACKS.length;
+      const track = TRACKS[idx];
+      if (track && !seen.has(track.id) && track.sourceId && track.musicInfo) {
+        seen.add(track.id);
+        targets.push(track);
+      }
+    }
+    if (!targets.length) return;
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void sourceResolverRef.current
-        .resolve(
-          nextTrack,
-          { quality: loadPreferredQuality() },
-          controller.signal,
-        )
-        .catch(() => {
-          // 静默预解析失败不打扰用户
-        });
-    }, 2500);
+      const quality = loadPreferredQuality();
+      void (async () => {
+        for (const target of targets) {
+          if (controller.signal.aborted) break;
+          const cacheKey = `${target.id}:${quality}`;
+          if (isTauriRuntime()) {
+            const cached = await audioEngine.getCachedPath(cacheKey);
+            if (cached) continue;
+          }
+          try {
+            const resolved = await sourceResolverRef.current.resolve(
+              target,
+              { quality },
+              controller.signal,
+            );
+            if (!controller.signal.aborted && isTauriRuntime() && /^https?:\/\//i.test(resolved.url)) {
+              audioEngine.updateQueueItemUrl(target.id, resolved.url, cacheKey);
+            }
+          } catch {
+            // 静默预解析失败不打扰用户
+          }
+        }
+      })();
+    }, 1500);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [state.playbackStatus, state.currentIndex, state.playMode]);
+  }, [state.playbackStatus, state.currentIndex, currentTrack.id]);
 
   // 同步系统 MediaSession 与安卓原生媒体通知/灵动岛（小米澎湃超级岛、锁屏卡片与耳机按键）
   useEffect(() => {
@@ -1074,6 +1169,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (!shouldPlayRef.current) dispatch({ type: "togglePlay" });
       } else if (action === "pause") {
         if (shouldPlayRef.current) dispatch({ type: "togglePlay" });
+      } else if (action === "syncPlay") {
+        if (!shouldPlayRef.current) {
+          skipNextPlaySyncRef.current = true;
+          dispatch({ type: "syncPlayingFlag", isPlaying: true });
+        }
+      } else if (action === "syncPause") {
+        if (shouldPlayRef.current) {
+          skipNextPlaySyncRef.current = true;
+          dispatch({ type: "syncPlayingFlag", isPlaying: false });
+        }
+      } else if (action === "syncSeek" && typeof seekMs === "number" && Number.isFinite(seekMs)) {
+        dispatch({ type: "setElapsed", elapsed: Math.max(0, seekMs / 1000) });
       } else if (action === "next") {
         dispatch({ type: "nextTrack", autoPlay: true });
       } else if (action === "prev") {
@@ -1088,12 +1195,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           if (!snap) return;
           const isCurrentLoaded = loadedTrackKeyRef.current === currentTrackKeyRef.current;
           if (!isCurrentLoaded) return;
-          const dur = snap.durationMs ?? 0;
+          const endMs = snap.bufferedMs > 0 ? snap.bufferedMs : (snap.durationMs ?? 0);
           if (
             snap.status === "ended" ||
-            (shouldPlayRef.current && dur > 0 && snap.currentMs + 150 >= dur)
+            (shouldPlayRef.current && endMs > 0 && snap.currentMs + 180 >= endMs)
           ) {
-            triggerEndedOnce();
+            triggerEndedOnce(true);
           }
         });
       }

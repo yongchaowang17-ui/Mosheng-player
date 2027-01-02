@@ -11,7 +11,27 @@ use super::decode::DecodedAudio;
 use super::direct::{infer_extension, is_hls_url, open_audio_stream_with_retry, OpenedAudioStream};
 use super::hls::load_hls;
 use super::output::PcmOutput;
-use super::{AudioPlayer, AudioSource, PlayerError, PlayerEvent, PlayerSnapshot, PlayerStatus};
+use super::{
+    AudioPlayer, AudioSource, PlayerError, PlayerEvent, PlayerSnapshot, PlayerStatus, QueueItem,
+};
+
+struct QueueState {
+    items: Vec<QueueItem>,
+    current_index: usize,
+    play_mode: String,
+}
+
+impl QueueState {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            current_index: 0,
+            play_mode: "repeat-all".to_string(),
+        }
+    }
+}
+
+type NativeTrackObserver = Arc<dyn Fn(&QueueItem, bool) + Send + Sync>;
 
 struct Inner {
     source: Option<AudioSource>,
@@ -49,6 +69,8 @@ struct Shared {
     events: broadcast::Sender<PlayerEvent>,
     client: Client,
     cache_dir: Mutex<Option<PathBuf>>,
+    queue: Mutex<QueueState>,
+    native_observer: Mutex<Option<NativeTrackObserver>>,
     generation: AtomicU64,
     position_started: std::sync::atomic::AtomicBool,
     abort: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -77,6 +99,8 @@ impl NativeAudioPlayer {
                 events,
                 client,
                 cache_dir: Mutex::new(None),
+                queue: Mutex::new(QueueState::new()),
+                native_observer: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 position_started: std::sync::atomic::AtomicBool::new(false),
                 abort: Mutex::new(None),
@@ -119,75 +143,74 @@ impl AudioPlayer for NativeAudioPlayer {
         }
     }
 
+    fn set_queue(&self, items: Vec<QueueItem>, current_index: usize, play_mode: String) {
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            // 保留已有条目的已解析 url，避免前端刷新队列时把刚预解析好的链接冲掉
+            let prev_urls: std::collections::HashMap<String, (Option<String>, Option<String>)> =
+                queue
+                    .items
+                    .iter()
+                    .filter(|item| item.url.is_some())
+                    .map(|item| (item.id.clone(), (item.url.clone(), item.cache_key.clone())))
+                    .collect();
+            let merged: Vec<QueueItem> = items
+                .into_iter()
+                .map(|mut item| {
+                    if item.url.is_none() {
+                        if let Some((prev_url, prev_key)) = prev_urls.get(&item.id) {
+                            item.url = prev_url.clone();
+                            if item.cache_key.is_none() {
+                                item.cache_key = prev_key.clone();
+                            }
+                        }
+                    }
+                    item
+                })
+                .collect();
+            let clamped = if merged.is_empty() {
+                0
+            } else {
+                current_index.min(merged.len() - 1)
+            };
+            queue.items = merged;
+            queue.current_index = clamped;
+            queue.play_mode = play_mode;
+        }
+    }
+
+    fn update_queue_item_url(&self, track_id: String, url: String, cache_key: Option<String>) {
+        if url.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            for item in &mut queue.items {
+                if item.id == track_id {
+                    item.url = Some(url.clone());
+                    if cache_key.is_some() {
+                        item.cache_key = cache_key.clone();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn set_native_track_observer(&self, observer: Arc<dyn Fn(&QueueItem, bool) + Send + Sync>) {
+        if let Ok(mut guard) = self.shared.native_observer.lock() {
+            *guard = Some(observer);
+        }
+    }
+
+    fn play_next(&self, from_ended: bool) -> Result<Option<QueueItem>, PlayerError> {
+        advance_queue_shared(&self.shared, 1, from_ended)
+    }
+
+    fn play_prev(&self) -> Result<Option<QueueItem>, PlayerError> {
+        advance_queue_shared(&self.shared, -1, false)
+    }
+
     fn load(&self, source: AudioSource, auto_play: bool) -> Result<(), PlayerError> {
-        match &source {
-            AudioSource::Url { url, .. } | AudioSource::Hls { url, .. } => {
-                if url.trim().is_empty() {
-                    return Err(PlayerError::InvalidSource("音频 URL 为空".into()));
-                }
-            }
-            AudioSource::Path { path } => {
-                if path.trim().is_empty() {
-                    return Err(PlayerError::InvalidSource("音频路径为空".into()));
-                }
-            }
-            AudioSource::Bytes { data } => {
-                if data.is_empty() {
-                    return Err(PlayerError::InvalidSource("音频数据为空".into()));
-                }
-            }
-        }
-
-        let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Some(abort) = self
-            .shared
-            .abort
-            .lock()
-            .ok()
-            .and_then(|mut abort| abort.take())
-        {
-            abort.abort();
-        }
-        self.shared.output.clear();
-        self.shared.position_started.store(false, Ordering::Release);
-        if let Ok(mut inner) = self.shared.inner.lock() {
-            inner.source = Some(source.clone());
-            inner.status = PlayerStatus::Loading;
-            inner.current_ms = 0;
-            inner.duration_ms = None;
-            inner.buffered_ms = 0;
-            inner.desired_playing = auto_play;
-            inner.loading_complete = false;
-            inner.pending_seek_ms = None;
-        }
-        self.set_status(PlayerStatus::Loading, None);
-
-        let shared = Arc::clone(&self.shared);
-        let task = tauri::async_runtime::spawn(async move {
-            let result = run_load(shared.clone(), generation, source).await;
-            if generation != shared.generation.load(Ordering::Acquire) {
-                return;
-            }
-            if let Err(error) = result {
-                shared.output.pause();
-                if let Ok(mut inner) = shared.inner.lock() {
-                    inner.status = PlayerStatus::Error;
-                    inner.desired_playing = false;
-                }
-                let _ = shared.events.send(PlayerEvent::Status {
-                    status: PlayerStatus::Error,
-                    error: Some(error.to_string()),
-                });
-                let _ = shared.events.send(PlayerEvent::Error {
-                    message: error.to_string(),
-                    retryable: error.retryable(),
-                });
-            }
-        });
-        if let Ok(mut abort) = self.shared.abort.lock() {
-            *abort = Some(task);
-        }
-        Ok(())
+        load_shared(&self.shared, source, auto_play)
     }
 
     fn play(&self) -> Result<(), PlayerError> {
@@ -329,6 +352,190 @@ impl AudioPlayer for NativeAudioPlayer {
     fn subscribe(&self) -> broadcast::Receiver<PlayerEvent> {
         self.shared.events.subscribe()
     }
+}
+
+fn resolve_queue_item_source(
+    cache_root: Option<&PathBuf>,
+    item: &QueueItem,
+) -> Option<AudioSource> {
+    if let (Some(root), Some(key)) = (cache_root, item.cache_key.as_deref()) {
+        if let Some(cached) = super::cache::find_cached_audio(root, key) {
+            return Some(AudioSource::Path {
+                path: cached.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    let raw_url = item.url.as_deref()?.trim();
+    if raw_url.is_empty() {
+        return None;
+    }
+    if raw_url.starts_with('/') {
+        if std::path::Path::new(raw_url).is_file() {
+            return Some(AudioSource::Path {
+                path: raw_url.to_string(),
+            });
+        }
+        return None;
+    }
+    if raw_url.starts_with("http://")
+        || raw_url.starts_with("https://")
+        || raw_url.starts_with("file://")
+    {
+        return Some(AudioSource::Url {
+            url: raw_url.to_string(),
+            headers: std::collections::HashMap::new(),
+            cache_key: item.cache_key.clone(),
+        });
+    }
+    None
+}
+
+fn load_shared(
+    shared: &Arc<Shared>,
+    source: AudioSource,
+    auto_play: bool,
+) -> Result<(), PlayerError> {
+    match &source {
+        AudioSource::Url { url, .. } | AudioSource::Hls { url, .. } => {
+            if url.trim().is_empty() {
+                return Err(PlayerError::InvalidSource("音频 URL 为空".into()));
+            }
+        }
+        AudioSource::Path { path } => {
+            if path.trim().is_empty() {
+                return Err(PlayerError::InvalidSource("音频路径为空".into()));
+            }
+        }
+        AudioSource::Bytes { data } => {
+            if data.is_empty() {
+                return Err(PlayerError::InvalidSource("音频数据为空".into()));
+            }
+        }
+    }
+
+    let generation = shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Some(abort) = shared.abort.lock().ok().and_then(|mut abort| abort.take()) {
+        abort.abort();
+    }
+    shared.output.clear();
+    shared.position_started.store(false, Ordering::Release);
+    if let Ok(mut inner) = shared.inner.lock() {
+        inner.source = Some(source.clone());
+        inner.status = PlayerStatus::Loading;
+        inner.current_ms = 0;
+        inner.duration_ms = None;
+        inner.buffered_ms = 0;
+        inner.desired_playing = auto_play;
+        inner.loading_complete = false;
+        inner.pending_seek_ms = None;
+    }
+    send_status(shared, PlayerStatus::Loading, None);
+
+    let shared_clone = Arc::clone(shared);
+    let task = tauri::async_runtime::spawn(async move {
+        let result = run_load(shared_clone.clone(), generation, source).await;
+        if generation != shared_clone.generation.load(Ordering::Acquire) {
+            return;
+        }
+        if let Err(error) = result {
+            shared_clone.output.pause();
+            if let Ok(mut inner) = shared_clone.inner.lock() {
+                inner.status = PlayerStatus::Error;
+                inner.desired_playing = false;
+            }
+            let _ = shared_clone.events.send(PlayerEvent::Status {
+                status: PlayerStatus::Error,
+                error: Some(error.to_string()),
+            });
+            let _ = shared_clone.events.send(PlayerEvent::Error {
+                message: error.to_string(),
+                retryable: error.retryable(),
+            });
+        }
+    });
+    if let Ok(mut abort) = shared.abort.lock() {
+        *abort = Some(task);
+    }
+    Ok(())
+}
+
+fn advance_queue_shared(
+    shared: &Arc<Shared>,
+    direction: i32,
+    from_ended: bool,
+) -> Result<Option<QueueItem>, PlayerError> {
+    let cache_root = shared.cache_dir.lock().ok().and_then(|g| g.clone());
+    let chosen: Option<(usize, QueueItem, AudioSource)> = {
+        let mut queue = shared
+            .queue
+            .lock()
+            .map_err(|_| PlayerError::Playback("队列锁损坏".into()))?;
+        let len = queue.items.len();
+        if len == 0 {
+            None
+        } else if from_ended && queue.play_mode == "repeat-one" {
+            let idx = queue.current_index.min(len - 1);
+            let item = queue.items[idx].clone();
+            resolve_queue_item_source(cache_root.as_ref(), &item).map(|src| (idx, item, src))
+        } else if from_ended && queue.play_mode == "order" && queue.current_index + 1 >= len {
+            None
+        } else {
+            let step: isize = if direction < 0 { -1 } else { 1 };
+            let start_offset: usize = if queue.play_mode == "shuffle" && len > 1 {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(1);
+                1 + (nanos % (len - 1))
+            } else {
+                1
+            };
+            let mut found = None;
+            for probe in 0..len {
+                let offset = if queue.play_mode == "shuffle" && len > 1 {
+                    (start_offset + probe) % len
+                } else {
+                    probe + 1
+                };
+                let candidate_idx = ((queue.current_index as isize) + step * (offset as isize))
+                    .rem_euclid(len as isize) as usize;
+                if from_ended && queue.play_mode == "order" && candidate_idx <= queue.current_index
+                {
+                    break;
+                }
+                if let Some(src) =
+                    resolve_queue_item_source(cache_root.as_ref(), &queue.items[candidate_idx])
+                {
+                    let cloned = queue.items[candidate_idx].clone();
+                    queue.current_index = candidate_idx;
+                    found = Some((candidate_idx, cloned, src));
+                    break;
+                }
+            }
+            found
+        }
+    };
+
+    let Some((target_index, item, source)) = chosen else {
+        return Ok(None);
+    };
+
+    load_shared(shared, source, true)?;
+    let _ = shared.events.send(PlayerEvent::TrackChanged {
+        track_id: item.id.clone(),
+        index: target_index,
+        title: item.title.clone(),
+        artist: item.artist.clone(),
+        album: item.album.clone(),
+        artwork_url: item.artwork_url.clone(),
+        duration_ms: item.duration_ms,
+    });
+    if let Ok(guard) = shared.native_observer.lock() {
+        if let Some(observer) = guard.as_ref() {
+            observer(&item, true);
+        }
+    }
+    Ok(Some(item))
 }
 
 async fn run_load(
@@ -556,8 +763,14 @@ async fn stream_decode_source(
         return Err(PlayerError::Stopped);
     }
     if let Ok(mut inner) = shared.inner.lock() {
-        inner.duration_ms = Some(total_duration_ms);
-        inner.buffered_ms = total_duration_ms;
+        let actual_ms = shared.output.duration_ms().max(total_duration_ms);
+        let final_ms = if shared.output.duration_ms() > 0 {
+            shared.output.duration_ms()
+        } else {
+            actual_ms
+        };
+        inner.duration_ms = Some(final_ms);
+        inner.buffered_ms = final_ms;
     }
     let _ = shared.events.send(PlayerEvent::Position {
         current_ms: shared.output.position_ms(),
@@ -586,8 +799,14 @@ async fn stream_decode_bytes(
         return Err(PlayerError::Stopped);
     }
     if let Ok(mut inner) = shared.inner.lock() {
-        inner.duration_ms = Some(total_duration_ms);
-        inner.buffered_ms = total_duration_ms;
+        let actual_ms = shared.output.duration_ms().max(total_duration_ms);
+        let final_ms = if shared.output.duration_ms() > 0 {
+            shared.output.duration_ms()
+        } else {
+            actual_ms
+        };
+        inner.duration_ms = Some(final_ms);
+        inner.buffered_ms = final_ms;
     }
     let _ = shared.events.send(PlayerEvent::Position {
         current_ms: shared.output.position_ms(),
@@ -723,16 +942,22 @@ fn start_position_loop(shared: Arc<Shared>, generation: u64) {
             if loading_complete
                 && desired
                 && status == PlayerStatus::Playing
-                && duration_ms > 0
-                && current_ms + 100 >= duration_ms
+                && buffered_ms > 0
+                && current_ms.saturating_add(120) >= buffered_ms
             {
+                let end_ms = buffered_ms;
                 shared.output.pause();
+                // 优先在原生层直接切到下一首，完全不依赖可能被锁屏/后台冻结的 WebView
+                if matches!(advance_queue_shared(&shared, 1, true), Ok(Some(_))) {
+                    break;
+                }
                 send_status(&shared, PlayerStatus::Ended, None);
                 let _ = shared.events.send(PlayerEvent::Ended);
                 if let Ok(mut inner) = shared.inner.lock() {
                     if generation == shared.generation.load(Ordering::Acquire) {
                         inner.desired_playing = false;
-                        inner.current_ms = duration_ms;
+                        inner.current_ms = end_ms;
+                        inner.duration_ms = Some(end_ms);
                     }
                 }
                 break;

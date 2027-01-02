@@ -72,5 +72,10 @@ class MainActivity : TauriActivity() {
         rate = rate,
       )
     }
+
+    @JavascriptInterface
+    fun notifySeek(positionMs: Long) {
+      MediaPlaybackService.updatePosition(positionMs)
+    }
   }
 }

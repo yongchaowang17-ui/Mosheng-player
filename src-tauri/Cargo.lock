@@ -2111,6 +2111,7 @@ dependencies = [
  "cipher",
  "cpal",
  "futures-util",
+ "jni",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

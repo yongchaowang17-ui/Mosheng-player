@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tauri::{Manager, State};
 
-use crate::player::{cache, AudioPlayer, AudioSource, EffectSettings, PlayerSnapshot};
+use crate::player::{cache, AudioPlayer, AudioSource, EffectSettings, PlayerSnapshot, QueueItem};
 
 fn map_error(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -115,4 +115,24 @@ pub fn player_get_cached_audio(app: tauri::AppHandle, cache_key: String) -> Opti
     let cache_dir = app.path().app_cache_dir().ok()?;
     cache::find_cached_audio(&cache_dir, &cache_key)
         .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn player_set_queue(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    items: Vec<QueueItem>,
+    current_index: usize,
+    play_mode: String,
+) {
+    player.set_queue(items, current_index, play_mode);
+}
+
+#[tauri::command]
+pub fn player_update_queue_item_url(
+    player: State<'_, Arc<dyn AudioPlayer>>,
+    track_id: String,
+    url: String,
+    cache_key: Option<String>,
+) {
+    player.update_queue_item_url(track_id, url, cache_key);
 }

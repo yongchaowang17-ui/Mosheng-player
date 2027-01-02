@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod android_jni;
 pub mod cache;
 mod decode;
 mod direct;
@@ -13,6 +15,24 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 pub use state::NativeAudioPlayer;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub artwork_url: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub cache_key: Option<String>,
+}
 
 pub const EQ_FREQUENCIES: [f32; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
@@ -67,6 +87,15 @@ pub enum PlayerEvent {
         buffered_ms: u64,
     },
     Ended,
+    TrackChanged {
+        track_id: String,
+        index: usize,
+        title: String,
+        artist: String,
+        album: String,
+        artwork_url: String,
+        duration_ms: u64,
+    },
     Error {
         message: String,
         retryable: bool,
@@ -170,6 +199,14 @@ impl PlayerError {
 
 pub trait AudioPlayer: Send + Sync {
     fn set_cache_dir(&self, dir: PathBuf);
+    fn set_queue(&self, items: Vec<QueueItem>, current_index: usize, play_mode: String);
+    fn update_queue_item_url(&self, track_id: String, url: String, cache_key: Option<String>);
+    #[allow(dead_code)]
+    fn set_native_track_observer(&self, observer: Arc<dyn Fn(&QueueItem, bool) + Send + Sync>);
+    #[allow(dead_code)]
+    fn play_next(&self, from_ended: bool) -> Result<Option<QueueItem>, PlayerError>;
+    #[allow(dead_code)]
+    fn play_prev(&self) -> Result<Option<QueueItem>, PlayerError>;
     fn load(&self, source: AudioSource, auto_play: bool) -> Result<(), PlayerError>;
     fn play(&self) -> Result<(), PlayerError>;
     fn pause(&self) -> Result<(), PlayerError>;

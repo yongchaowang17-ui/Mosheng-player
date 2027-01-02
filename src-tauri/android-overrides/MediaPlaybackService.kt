@@ -52,6 +52,22 @@ class MediaPlaybackService : Service() {
 
     private const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
     private const val PAUSE_RELEASE_DELAY_MS = 15 * 1000L
+    private const val END_GUARD_POLL_INTERVAL_MS = 1500L
+    private const val END_GUARD_MAX_POLLS = 20
+
+    init {
+      try {
+        System.loadLibrary("mosheng_lib")
+      } catch (_: Throwable) {
+      }
+    }
+
+    @JvmStatic external fun nativeRegisterService(service: MediaPlaybackService)
+    @JvmStatic external fun nativePlay(): Boolean
+    @JvmStatic external fun nativePause(): Boolean
+    @JvmStatic external fun nativeSeek(posMs: Long): Boolean
+    @JvmStatic external fun nativeNext(): Boolean
+    @JvmStatic external fun nativePrev(): Boolean
 
     @Volatile
     var isSessionActive: Boolean = false
@@ -83,6 +99,15 @@ class MediaPlaybackService : Service() {
           view.evaluateJavascript(js, null)
         } catch (_: Throwable) {
         }
+      }
+    }
+
+    fun updatePosition(newPositionMs: Long) {
+      val instance = activeInstance ?: return
+      mainHandler.post {
+        instance.positionMs = newPositionMs.coerceAtLeast(0L)
+        instance.syncMediaSessionAndNotification()
+        instance.scheduleEndOfTrackGuard()
       }
     }
 
@@ -154,17 +179,26 @@ class MediaPlaybackService : Service() {
   private var durationMs = 0L
   private var playbackRate = 1.0f
   private var foregroundStarted = false
+  private var endGuardPollCount = 0
 
   private val releaseLocksRunnable = Runnable {
     releaseLocks()
   }
 
-  // 熄屏曲目结束守护：防止 WebView 在熄屏被系统深度节流导致 Rust ended 事件延迟，
-  // 准时唤醒 WebView 核对原生播放快照并自动切下一首。
-  private val endOfTrackGuardRunnable = Runnable {
-    if (!isPlaying) return@Runnable
-    acquireLocks()
-    dispatchToWeb("checkEnded")
+  // 熄屏曲目结束循环守护：
+  // 防止 WebView 在锁屏/后台被系统深度节流导致 Rust ended 事件迟迟不触发 React 切歌，
+  // 且覆盖音频头估算时长与实际解码时长有几秒偏差的场景：进入尾段后每 1.5s 主动唤醒 WebView 核对，
+  // 直到切到下一首（applyUpdate 重置）或暂停。
+  private val endOfTrackGuardRunnable = object : Runnable {
+    override fun run() {
+      if (!isPlaying) return
+      acquireLocks()
+      dispatchToWeb("checkEnded")
+      endGuardPollCount += 1
+      if (endGuardPollCount < END_GUARD_MAX_POLLS) {
+        mainHandler.postDelayed(this, END_GUARD_POLL_INTERVAL_MS)
+      }
+    }
   }
 
   // 使用动态 BroadcastReceiver 接收通知栏按钮点击，绕开 Android 12+ 暂停后后台启动 Service 限制
@@ -181,6 +215,10 @@ class MediaPlaybackService : Service() {
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     ensureChannel()
     initLocks()
+    try {
+      nativeRegisterService(this)
+    } catch (_: Throwable) {
+    }
 
     val filter = IntentFilter().apply {
       addAction(ACTION_PLAY)
@@ -204,38 +242,111 @@ class MediaPlaybackService : Service() {
     mediaSession = MediaSession(this, "MoshengMediaSession").apply {
       setCallback(object : MediaSession.Callback() {
         override fun onPlay() {
-          optimisticSetPlaying(true)
-          dispatchToWeb("play")
+          triggerPlay()
         }
 
         override fun onPause() {
-          optimisticSetPlaying(false)
-          dispatchToWeb("pause")
+          triggerPause()
         }
 
         override fun onSkipToNext() {
-          acquireLocks()
-          dispatchToWeb("next")
+          triggerNext()
         }
 
         override fun onSkipToPrevious() {
-          acquireLocks()
-          dispatchToWeb("prev")
+          triggerPrev()
         }
 
         override fun onSeekTo(pos: Long) {
-          positionMs = pos.coerceAtLeast(0L)
-          syncMediaSessionAndNotification()
-          scheduleEndOfTrackGuard()
-          dispatchToWeb("seek", positionMs)
+          triggerSeek(pos.coerceAtLeast(0L))
         }
 
         override fun onStop() {
-          optimisticSetPlaying(false)
-          dispatchToWeb("pause")
+          triggerPause()
         }
       })
       isActive = true
+    }
+  }
+
+  private fun triggerPlay() {
+    optimisticSetPlaying(true)
+    val handled = try {
+      nativePlay()
+    } catch (_: Throwable) {
+      false
+    }
+    // 原生已立即恢复播放，顺带通知 WebView（若在后台挂起，回前台后会同步按钮态）
+    dispatchToWeb(if (handled) "syncPlay" else "play")
+  }
+
+  private fun triggerPause() {
+    optimisticSetPlaying(false)
+    val handled = try {
+      nativePause()
+    } catch (_: Throwable) {
+      false
+    }
+    dispatchToWeb(if (handled) "syncPause" else "pause")
+  }
+
+  private fun triggerSeek(posMs: Long) {
+    positionMs = posMs.coerceAtLeast(0L)
+    syncMediaSessionAndNotification()
+    scheduleEndOfTrackGuard()
+    val handled = try {
+      nativeSeek(positionMs)
+    } catch (_: Throwable) {
+      false
+    }
+    dispatchToWeb(if (handled) "syncSeek" else "seek", positionMs)
+  }
+
+  private fun triggerNext() {
+    acquireLocks()
+    val handled = try {
+      nativeNext()
+    } catch (_: Throwable) {
+      false
+    }
+    // 原生队列直切成功时，Rust 已直接开播并回调 onNativeTrackChanged 刷新灵动岛，完全不依赖 WebView
+    if (!handled) {
+      dispatchToWeb("next")
+    }
+  }
+
+  private fun triggerPrev() {
+    acquireLocks()
+    val handled = try {
+      nativePrev()
+    } catch (_: Throwable) {
+      false
+    }
+    if (!handled) {
+      dispatchToWeb("prev")
+    }
+  }
+
+  /** 由 Rust 原生播放器通过 JNI 直接回调：锁屏/后台切歌或自动下一首时零延迟更新灵动岛与锁屏通知 */
+  fun onNativeTrackChanged(
+    title: String,
+    artist: String,
+    album: String,
+    artworkUrl: String,
+    nextDurationMs: Long,
+    playing: Boolean,
+  ) {
+    mainHandler.post {
+      applyUpdate(
+        nextTitle = title.takeIf { it.isNotBlank() } ?: "墨声 Mosheng",
+        nextArtist = artist,
+        nextAlbum = album.takeIf { it.isNotBlank() } ?: "墨声 Mosheng",
+        nextArtworkUrl = artworkUrl,
+        nextPlaying = playing,
+        nextPositionMs = 0L,
+        nextDurationMs = nextDurationMs.coerceAtLeast(0L),
+        nextRate = playbackRate,
+      )
     }
   }
 
@@ -299,10 +410,11 @@ class MediaPlaybackService : Service() {
 
   private fun scheduleEndOfTrackGuard() {
     mainHandler.removeCallbacks(endOfTrackGuardRunnable)
+    endGuardPollCount = 0
     if (!isPlaying || durationMs <= 0L) return
     val remaining = ((durationMs - positionMs).coerceAtLeast(0L) / playbackRate.coerceAtLeast(0.5f)).toLong()
-    // 曲目预计播完后 450ms 触发一次兜底核对（若正常已切歌，applyUpdate 会自动取消旧定时）
-    val delayMs = (remaining + 450L).coerceIn(500L, 20 * 60 * 1000L)
+    // 提前 500ms 进入尾段核对，若尚未结束则每 1.5s 持续核对直至自动切歌
+    val delayMs = (remaining - 500L).coerceIn(500L, 20 * 60 * 1000L)
     mainHandler.postDelayed(endOfTrackGuardRunnable, delayMs)
   }
 
@@ -320,28 +432,18 @@ class MediaPlaybackService : Service() {
 
   private fun handleControlAction(action: String?) {
     when (action) {
-      ACTION_PLAY -> {
-        optimisticSetPlaying(true)
-        dispatchToWeb("play")
-      }
-      ACTION_PAUSE -> {
-        optimisticSetPlaying(false)
-        dispatchToWeb("pause")
-      }
+      ACTION_PLAY -> triggerPlay()
+      ACTION_PAUSE -> triggerPause()
       ACTION_TOGGLE -> {
-        val nextPlaying = !isPlaying
-        optimisticSetPlaying(nextPlaying)
-        dispatchToWeb(if (nextPlaying) "play" else "pause")
+        if (isPlaying) triggerPause() else triggerPlay()
       }
-      ACTION_NEXT -> {
-        acquireLocks()
-        dispatchToWeb("next")
-      }
-      ACTION_PREV -> {
-        acquireLocks()
-        dispatchToWeb("prev")
-      }
+      ACTION_NEXT -> triggerNext()
+      ACTION_PREV -> triggerPrev()
       ACTION_STOP -> {
+        try {
+          nativePause()
+        } catch (_: Throwable) {
+        }
         isPlaying = false
         isSessionActive = false
         mainHandler.removeCallbacks(endOfTrackGuardRunnable)

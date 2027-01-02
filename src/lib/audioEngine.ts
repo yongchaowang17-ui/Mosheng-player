@@ -32,16 +32,38 @@ export type AudioSettings = {
   surroundRadius: number;
 };
 
+export type NativeQueueItem = {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  artworkUrl: string;
+  durationMs: number;
+  url?: string | null;
+  cacheKey?: string | null;
+};
+
 export type AudioEngineEvent =
   | { type: "status"; status: PlaybackStatus; error?: string }
   | { type: "time"; currentTime: number; duration: number }
   | { type: "source"; url: string }
-  | { type: "ended" };
+  | { type: "ended" }
+  | { type: "trackChanged"; trackId: string; index: number; durationMs: number };
 
 type NativePlayerEvent =
   | { type: "status"; status: PlaybackStatus; error?: string | null }
   | { type: "position"; currentMs: number; durationMs?: number | null; bufferedMs: number }
   | { type: "ended" }
+  | {
+      type: "trackChanged";
+      trackId: string;
+      index: number;
+      title: string;
+      artist: string;
+      album: string;
+      artworkUrl: string;
+      durationMs: number;
+    }
   | { type: "error"; message: string; retryable: boolean };
 
 export type PlayerEngineSnapshot = {
@@ -525,6 +547,10 @@ class BrowserAudioEngine {
     await this.load(path, null, autoPlay);
   }
 
+  setQueue(_items: NativeQueueItem[], _currentIndex: number, _playMode: string): void {}
+
+  updateQueueItemUrl(_trackId: string, _url: string, _cacheKey?: string): void {}
+
   async getSnapshot(): Promise<PlayerEngineSnapshot | null> {
     if (!this.media) return null;
     const duration = Number.isFinite(this.media.duration) ? this.media.duration : 0;
@@ -581,6 +607,14 @@ class TauriAudioEngine {
         this.status = "ended";
         this.emit({ type: "status", status: "ended" });
         this.emit({ type: "ended" });
+      } else if (payload.type === "trackChanged") {
+        this.status = "loading";
+        this.emit({
+          type: "trackChanged",
+          trackId: payload.trackId,
+          index: payload.index,
+          durationMs: Number(payload.durationMs) || 0,
+        });
       } else if (payload.type === "error") {
         this.status = "error";
         this.emit({ type: "status", status: "error", error: payload.message });
@@ -673,6 +707,23 @@ class TauriAudioEngine {
     });
   }
 
+  setQueue(items: NativeQueueItem[], currentIndex: number, playMode: string): void {
+    void invoke("player_set_queue", {
+      items,
+      currentIndex,
+      playMode,
+    }).catch(() => undefined);
+  }
+
+  updateQueueItemUrl(trackId: string, url: string, cacheKey?: string): void {
+    if (!url) return;
+    void invoke("player_update_queue_item_url", {
+      trackId,
+      url,
+      cacheKey: cacheKey ?? null,
+    }).catch(() => undefined);
+  }
+
   async play(): Promise<void> {
     try {
       await invoke("player_play");
@@ -692,7 +743,16 @@ class TauriAudioEngine {
 
   seek(time: number): void {
     if (!Number.isFinite(time)) return;
-    void invoke("player_seek", { positionMs: Math.max(0, Math.round(time * 1000)) });
+    const positionMs = Math.max(0, Math.round(time * 1000));
+    void invoke("player_seek", { positionMs });
+    const bridge = (window as typeof window & {
+      MoshengAndroidMedia?: { notifySeek?: (positionMs: number) => void };
+    }).MoshengAndroidMedia;
+    try {
+      bridge?.notifySeek?.(positionMs);
+    } catch {
+      // 忽略桥接异常
+    }
   }
 
   async setPlaying(playing: boolean): Promise<void> {

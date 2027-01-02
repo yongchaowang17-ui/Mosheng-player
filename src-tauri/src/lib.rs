@@ -241,6 +241,8 @@ async fn clear_app_cache(app: tauri::AppHandle) -> Result<u64, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let audio_player = player::create_player().expect("failed to create native audio player");
+    #[cfg(target_os = "android")]
+    player::android_jni::register_global_player(Arc::clone(&audio_player));
     let event_player = Arc::clone(&audio_player);
 
     tauri::Builder::default()
@@ -283,6 +285,8 @@ pub fn run() {
             commands::player::player_apply_effects,
             commands::player::player_snapshot,
             commands::player::player_get_cached_audio,
+            commands::player::player_set_queue,
+            commands::player::player_update_queue_item_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 墨声 Mosheng");
